@@ -64,13 +64,25 @@ export function wordDiff(before: string, after: string): string {
   return parts.map((p) => (p.kind === 'same' ? esc(p.text) : `<${p.kind}>${esc(p.text)}</${p.kind}>`)).join('');
 }
 
+/**
+ * Tags as Anki will hold them: the note's own, the ones going in <del>, then
+ * the new ones in <ins>. Anki keeps no order and its own spelling of a tag it
+ * knows, so a tag asked for in another order or case is no change.
+ */
+export function tagDiff(before: string[], after: string[]): string {
+  const had = new Set(before.map((t) => t.toLowerCase()));
+  const keep = new Set(after.map((t) => t.toLowerCase()));
+  const added = after.filter((t, i) => !had.has(t.toLowerCase()) && after.findIndex((u) => u.toLowerCase() === t.toLowerCase()) === i);
+  return [...before.map((t) => (keep.has(t.toLowerCase()) ? esc(t) : `<del>${esc(t)}</del>`)), ...added.map((t) => `<ins>${esc(t)}</ins>`)].join(' ');
+}
+
 /** What the person should know before ticking it: cloze numbers in or out, and the reviews. */
 export function editNotes(e: EditReview): { warnings: string[]; notes: string[] } {
   const warnings: string[] = [];
   const notes: string[] = [];
   const c = (ns: number[]) => ns.map((n) => `c${n}`).join(', ');
   if (e.clozeRemoved.length)
-    warnings.push(`Takes out ${c(e.clozeRemoved)}. ${e.clozeRemoved.length === 1 ? 'Its card stays' : 'Their cards stay'} in Anki, blank, until Tools › Empty Cards deletes ${e.clozeRemoved.length === 1 ? 'it' : 'them'} along with ${e.clozeRemoved.length === 1 ? 'its' : 'their'} reviews.`);
+    warnings.push(`Takes out ${c(e.clozeRemoved)}. ${e.clozeRemoved.length === 1 ? 'Its card stays' : 'Their cards stay'} in Anki, empty and still due, until Tools › Empty Cards deletes ${e.clozeRemoved.length === 1 ? 'it' : 'them'} along with ${e.clozeRemoved.length === 1 ? 'its' : 'their'} reviews.`);
   if (e.clozeAdded.length) notes.push(`Adds ${c(e.clozeAdded)}: ${e.clozeAdded.length === 1 ? 'a new card' : `${e.clozeAdded.length} new cards`}, to learn from the start.`);
   if (e.studied > 0) notes.push(`${e.studied === e.cards ? (e.cards === 1 ? 'Its card is studied' : `All ${e.cards} of its cards are studied`) : `${e.studied} of its ${e.cards} cards are studied`}; the reviews are kept.`);
   return { warnings, notes };
@@ -90,7 +102,7 @@ function renderEdit(e: EditReview): string {
       ? e.changed
           .map((name) =>
             name === 'tags'
-              ? `<div class="ae-field"><span class="ae-name">Tags</span><div class="ae-diff">${wordDiff(e.before!.tags.join(' '), e.after!.tags.join(' ')) || '<em>none</em>'}</div></div>`
+              ? `<div class="ae-field"><span class="ae-name">Tags</span><div class="ae-diff">${tagDiff(e.before!.tags, e.after!.tags) || '<em>none</em>'}</div></div>`
               : `<div class="ae-field"><span class="ae-name">${esc(name)}</span><div class="ae-diff">${wordDiff(e.before!.fields[name] ?? '', e.after!.fields[name] ?? '')}</div></div>`,
           )
           .join('')
@@ -133,12 +145,18 @@ export function renderEdits(r: EditsReview, said = ''): string {
     </div>`;
 }
 
+/** Cards a cloze number taken out left behind, said once. */
+function emptiedLine(n: number): string {
+  return n ? `${n === 1 ? 'One card is' : `${n} cards are`} left empty in Anki and still due; Tools › Empty Cards deletes ${n === 1 ? 'it' : 'them'}.` : '';
+}
+
 /** What Apply did, in a line. */
 export function appliedLine(r: ApplyResult): string {
   const done = r.applied.length;
   const parts: string[] = [];
   if (done) parts.push(`${done === 1 ? 'One card' : `${done} cards`} changed in Anki${r.applied.every((a) => a.inDeckJson) ? ' and in deck.json' : ''}.`);
   if (done && !r.applied.every((a) => a.inDeckJson)) parts.push(`${r.applied.filter((a) => !a.inDeckJson).length} of them ${r.applied.filter((a) => !a.inDeckJson).length === 1 ? 'is' : 'are'} not in this deck's deck.json, so only Anki changed.`);
+  if (r.emptied) parts.push(emptiedLine(r.emptied));
   if (r.failed.length) parts.push(`${r.failed.length === 1 ? 'One was' : `${r.failed.length} were`} not: ${r.failed.map((f) => f.reason).filter((x, i, all) => all.indexOf(x) === i).join(' ')}`);
   return parts.join(' ') || 'Nothing was changed.';
 }
@@ -147,6 +165,7 @@ export function appliedLine(r: ApplyResult): string {
 export function putBackLine(r: PutBackResult): string {
   const parts: string[] = [];
   if (r.restored) parts.push(`${r.restored === 1 ? 'One card' : `${r.restored} cards`} put back as ${r.restored === 1 ? 'it was' : 'they were'}.`);
+  if (r.emptied) parts.push(emptiedLine(r.emptied));
   if (r.skipped.length) parts.push(`${r.skipped.length === 1 ? 'One was' : `${r.skipped.length} were`} not: ${r.skipped.map((s) => s.reason).filter((x, i, all) => all.indexOf(x) === i).join(' ')}`);
   return parts.join(' ') || 'There was nothing to put back.';
 }

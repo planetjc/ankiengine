@@ -14,16 +14,25 @@
 //                    updateNote, read back, and deck.json changed with them.
 //   anki/putBack     the last applied batch, undone.
 //
-// AnkiConnect's own code decides three things here (2055492159/__init__.py):
-// updateNote saves with skip_undo_entry, so Anki's Undo cannot take an edit
-// back and the old version is kept here, in .ape-anki-undo.json, before
-// anything is written; a field name the note does not have is skipped
-// without an error, so every name is checked first; and a note open in
-// Anki's Browse window keeps its old text while the call reports success,
-// so every write is read back. Anki 26.5 on a scratch collection: a reworded
-// note keeps every card's reviews; a cloze number added is a new card; one
-// taken out leaves its card, blank, with its reviews, until Tools > Empty
-// Cards deletes it -- the edit is flagged and starts unticked.
+// AnkiConnect's own code decides four things here (2055492159/__init__.py),
+// each seen in Anki 26.5 with the add-on on 2026-11-03. updateNote saves
+// with skip_undo_entry, so Anki's Undo cannot take an edit back and the old
+// version is kept here, in .ape-anki-undo.json, before anything is written.
+// A field name the note does not have is skipped without an error, so every
+// name is checked first. Tags go in one at a time through Anki's own
+// tagging, which sorts them and spells each the way the collection already
+// does ("aetest" comes back "AeTest"), so tags are compared as a set, any
+// case, and deck.json and the undo get what Anki holds. And a note shown in
+// the Browse window takes the write and reads back changed, then gets its
+// old text back from the window's editor as soon as the selection moves on:
+// so a note selected there is not written, and every write is read back.
+// An Edit window opened from review is not something AnkiConnect can see.
+//
+// Anki 26.5: a reworded note keeps every card's reviews; a cloze number
+// added is a new card; one taken out leaves its card in place, empty and
+// still due, until Tools > Empty Cards deletes it with its reviews. That
+// edit is flagged and starts unticked, and the result counts the cards left
+// empty -- as Put back does when it takes out a number an edit added.
 //
 // deck.json is changed with Anki, matched by the note's first field as it
 // was: left behind, the next Send to Anki would find the old wording missing
@@ -110,12 +119,16 @@ export interface ApplyResult {
   applied: { noteId: number; inDeckJson: boolean }[];
   failed: { noteId: number; reason: string }[];
   undoable: number;
+  /** Cards left in Anki empty, and still due, by a cloze number taken out: Tools > Empty Cards deletes them. */
+  emptied: number;
 }
 
 export interface PutBackResult {
   restored: number;
   skipped: { noteId: number; reason: string }[];
   undoable: number;
+  /** Cards an edit made, left empty now that its cloze number is gone again. */
+  emptied: number;
 }
 
 interface UndoEntry {
@@ -143,16 +156,43 @@ interface RawInfo {
 
 const NOT_SHOWN = 'The agent was not shown this note: it is not in the cards it was given.';
 const CHANGED_SINCE = 'Changed in Anki since the agent read it. Ask again, so the edit starts from what is there now.';
-const NOT_TAKEN = 'Anki did not take the change. This happens when the card is open in Anki\'s Browse window: close it and apply again.';
+const NOT_TAKEN = 'Anki did not keep the change: reading the card back shows something else.';
+const IN_BROWSE = "This card is selected in Anki's Browse window, which puts its old text back as soon as the selection moves. Select another card there, or close the window, and try again.";
 
 // ---- reading -------------------------------------------------------------------------
 
 /** Anki's text is NFC (its normalize setting is on by default), so a string sent may come back composed. */
 const same = (a: string, b: string) => a.normalize('NFC') === b.normalize('NFC');
 
+/** Tags as Anki holds them: in no order, any case. It sorts a note's tags and spells each as the collection already does. */
+function sameTags(a: string[], b: string[]): boolean {
+  const set = (tags: string[]) => [...new Set(tags.map((t) => t.normalize('NFC').toLowerCase()))].sort();
+  const x = set(a);
+  const y = set(b);
+  return x.length === y.length && x.every((t, i) => t === y[i]);
+}
+
 function sameContent(a: NoteContent, b: NoteContent, only?: string[]): boolean {
   const names = only ?? [...new Set([...Object.keys(a.fields), ...Object.keys(b.fields), 'tags'])];
-  return names.every((n) => (n === 'tags' ? a.tags.length === b.tags.length && a.tags.every((t, i) => same(t, b.tags[i]!)) : same(a.fields[n] ?? '', b.fields[n] ?? '')));
+  return names.every((n) => (n === 'tags' ? sameTags(a.tags, b.tags) : same(a.fields[n] ?? '', b.fields[n] ?? '')));
+}
+
+/** A note's content as notesInfo gives it. */
+const held = (n: RawInfo): NoteContent => ({ fields: ordered(n.fields), tags: [...(n.tags ?? [])] });
+
+/** Cards a change from `from` to `to` leaves empty: one per cloze number it takes out. */
+const emptiedBy = (from: NoteContent, to: NoteContent) => {
+  const will = clozeNumbers(to.fields);
+  return [...clozeNumbers(from.fields)].filter((n) => !will.has(n)).length;
+};
+
+/** The notes selected in Anki's Browse window, whose editor would put a note's old text back. None when it is closed. */
+async function inBrowse(url: string): Promise<Set<number>> {
+  try {
+    return new Set(await invoke<number[]>(url, 'guiSelectedNotes'));
+  } catch {
+    return new Set();
+  }
 }
 
 /** Fields in the note type's order, as notesInfo gives them with an order each. */
@@ -388,14 +428,16 @@ export async function applyEdits(dir: string, deck: string, noteIds: number[], u
   const failed: ApplyResult['failed'] = [];
   const chosen: EditReview[] = [];
   const firstOf = new Set<number>();
+  const open = await inBrowse(url);
   for (const e of edits) {
     if (!ticked.has(e.noteId) || firstOf.has(e.noteId)) continue;
     firstOf.add(e.noteId);
     if (e.problems.length || !e.before || !e.after) failed.push({ noteId: e.noteId, reason: e.problems[0] ?? 'It cannot be read.' });
+    else if (open.has(e.noteId)) failed.push({ noteId: e.noteId, reason: IN_BROWSE });
     else chosen.push(e);
   }
   for (const id of ticked) if (!firstOf.has(id)) failed.push({ noteId: id, reason: `It is not among the edits in ${EDITS}.` });
-  if (!chosen.length) return { applied: [], failed, undoable: readUndo(dir).length };
+  if (!chosen.length) return { applied: [], failed, undoable: readUndo(dir).length, emptied: 0 };
 
   // The old versions first: an edit Anki cannot undo is never written without them.
   const batches = readUndo(dir);
@@ -411,24 +453,29 @@ export async function applyEdits(dir: string, deck: string, noteIds: number[], u
       failed.push({ noteId: e.noteId, reason: (err as Error).message });
     }
   }
+  // Read back, and from here on the note as Anki holds it: its tags sorted and spelled its way, its text composed.
   const now = await notesInfo(url, sent.map((e) => e.noteId));
-  const applied: EditReview[] = [];
+  const applied: { e: EditReview; live: NoteContent }[] = [];
   const kept: UndoEntry[] = [];
   for (const e of sent) {
     const raw = now.get(e.noteId);
-    const live = raw ? { fields: ordered(raw.fields), tags: raw.tags ?? [] } : null;
-    if (live && sameContent(live, e.after!, e.changed)) applied.push(e);
+    const live = raw ? held(raw) : null;
+    if (live && sameContent(live, e.after!, e.changed)) applied.push({ e, live });
     else failed.push({ noteId: e.noteId, reason: NOT_TAKEN });
-    // Anything that did change can be put back, even a half-taken edit.
-    if (live && !sameContent(live, e.before!, e.changed)) kept.push(batch.edits.find((u) => u.noteId === e.noteId)!);
+    // Anything that did change can be put back, even a half-taken edit: Put back looks for it as Anki has it.
+    if (live && !sameContent(live, e.before!, e.changed)) kept.push({ noteId: e.noteId, before: e.before!, after: live, changed: e.changed });
   }
   writeUndo(dir, kept.length ? [...batches, { ...batch, edits: kept }] : batches);
 
-  const models = new Map(edits.map((e) => [e.noteId, now.get(e.noteId)?.modelName ?? '']));
-  const inDeckJson = syncDeckJson(dir, applied.map((e) => ({ noteId: e.noteId, modelName: models.get(e.noteId)!, from: e.before!, to: e.after!, changed: e.changed })));
-  dropFromProposal(dir, new Set(applied.map((e) => e.noteId)));
+  const inDeckJson = syncDeckJson(dir, applied.map(({ e, live }) => ({ noteId: e.noteId, modelName: now.get(e.noteId)?.modelName ?? '', from: e.before!, to: live, changed: e.changed })));
+  dropFromProposal(dir, new Set(applied.map(({ e }) => e.noteId)));
   await snapshot(dir, name, url);
-  return { applied: applied.map((e) => ({ noteId: e.noteId, inDeckJson: inDeckJson.has(e.noteId) })), failed, undoable: readUndo(dir).length };
+  return {
+    applied: applied.map(({ e }) => ({ noteId: e.noteId, inDeckJson: inDeckJson.has(e.noteId) })),
+    failed,
+    undoable: readUndo(dir).length,
+    emptied: applied.reduce((n, { e, live }) => n + emptiedBy(e.before!, live), 0),
+  };
 }
 
 /** anki-edits.json without the edits applied; gone when none are left. */
@@ -460,10 +507,11 @@ export async function putBack(dir: string, url = ANKI_CONNECT_URL): Promise<PutB
   await ensureOpen(url);
   const batches = readUndo(dir);
   const batch = batches.at(-1);
-  if (!batch) return { restored: 0, skipped: [], undoable: 0 };
+  if (!batch) return { restored: 0, skipped: [], undoable: 0, emptied: 0 };
   const live = await notesInfo(url, batch.edits.map((e) => e.noteId));
+  const open = await inBrowse(url);
   const skipped: PutBackResult['skipped'] = [];
-  // Notes still holding the edit because the write did not land: Put back can try them again.
+  // Notes still holding the edit because the write did not land, or was not tried: Put back can try them again.
   const retry = new Set<number>();
   const sent: (UndoEntry & { modelName: string })[] = [];
   for (const e of batch.edits) {
@@ -472,8 +520,13 @@ export async function putBack(dir: string, url = ANKI_CONNECT_URL): Promise<PutB
       skipped.push({ noteId: e.noteId, reason: 'Anki no longer has this note.' });
       continue;
     }
-    if (!sameContent({ fields: ordered(raw.fields), tags: raw.tags ?? [] }, e.after, e.changed)) {
+    if (!sameContent(held(raw), e.after, e.changed)) {
       skipped.push({ noteId: e.noteId, reason: 'Changed in Anki since it was edited; left as it is.' });
+      continue;
+    }
+    if (open.has(e.noteId)) {
+      skipped.push({ noteId: e.noteId, reason: IN_BROWSE });
+      retry.add(e.noteId);
       continue;
     }
     try {
@@ -485,21 +538,22 @@ export async function putBack(dir: string, url = ANKI_CONNECT_URL): Promise<PutB
     }
   }
   const now = await notesInfo(url, sent.map((e) => e.noteId));
-  const restored = sent.filter((e) => {
+  const restored: { e: (typeof sent)[number]; live: NoteContent }[] = [];
+  for (const e of sent) {
     const raw = now.get(e.noteId);
-    const ok = raw !== undefined && sameContent({ fields: ordered(raw.fields), tags: raw.tags ?? [] }, e.before, e.changed);
-    if (!ok) {
+    const live = raw ? held(raw) : null;
+    if (live && sameContent(live, e.before, e.changed)) restored.push({ e, live });
+    else {
       skipped.push({ noteId: e.noteId, reason: NOT_TAKEN });
       retry.add(e.noteId);
     }
-    return ok;
-  });
+  }
   // A write that did not land stays undoable; the rest of the batch is done with.
   const left = batch.edits.filter((e) => retry.has(e.noteId));
   writeUndo(dir, left.length ? [...batches.slice(0, -1), { ...batch, edits: left }] : batches.slice(0, -1));
-  syncDeckJson(dir, restored.map((e) => ({ noteId: e.noteId, modelName: e.modelName, from: e.after, to: e.before, changed: e.changed })));
+  syncDeckJson(dir, restored.map(({ e, live }) => ({ noteId: e.noteId, modelName: e.modelName, from: e.after, to: live, changed: e.changed })));
   await snapshot(dir, batch.deck, url);
-  return { restored: restored.length, skipped, undoable: readUndo(dir).length };
+  return { restored: restored.length, skipped, undoable: readUndo(dir).length, emptied: restored.reduce((n, { e, live }) => n + emptiedBy(e.after, live), 0) };
 }
 
 // ---- methods -------------------------------------------------------------------------

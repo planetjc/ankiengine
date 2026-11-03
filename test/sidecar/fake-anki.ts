@@ -12,13 +12,17 @@
 // refused; `is:new`, `is:learn`, `is:review`, negated with `-`. Anything
 // else is an error, so a query Anki would read differently fails here too.
 //
-// updateNote is AnkiConnect's as its source has it (2055492159/__init__.py):
-// a field name the note does not have is skipped without a word, tags are
-// replaced, and the note's mod time moves. A cloze number new to the text
-// makes a new card; one taken out leaves its card where it is, blank, as
-// Anki 26.5 does (checked on a scratch collection). A note in `stuck` is
-// one open in Anki's Browse window: the update answers success and changes
-// nothing, the add-on's documented caveat.
+// updateNote is AnkiConnect's as its source has it (2055492159/__init__.py)
+// and as Anki 26.5 answered it on 2026-11-03: a field name the note does not
+// have is skipped without a word; tags are replaced, sorted, any case, and
+// each spelled the way the collection already has it ("aetest" comes back
+// "AeTest"); the note's mod time moves. A cloze number new to the text makes
+// a new card; one taken out leaves its card where it is, empty. `browsing`
+// is what the Browse window has selected, as guiSelectedNotes gives it: in
+// Anki the window's editor puts a written note's old text back when the
+// selection moves, so the engine must not write those. A note in `stuck`
+// answers success and changes nothing, so a write read back can be seen not
+// to have landed.
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -51,8 +55,10 @@ export interface FakeAnki {
   cards: FakeCard[];
   /** Field Text values that addNotes should refuse as duplicates. */
   duplicates: Set<string>;
-  /** Notes open in Anki's Browse window: updateNote answers success and changes nothing. */
+  /** Notes updateNote answers success for and leaves as they are. */
   stuck: Set<number>;
+  /** Notes selected in Anki's Browse window, as guiSelectedNotes gives them. */
+  browsing: Set<number>;
   /** A note already in the collection, as if studied there: one card per state given. */
   addNote(deck: string, text: string, states?: FakeCardState[], modelName?: string, extra?: { fields?: Record<string, string>; tags?: string[] }): number;
   /** The person changes a note in Anki by hand. */
@@ -61,7 +67,7 @@ export interface FakeAnki {
 }
 
 /** Every action that only reads the collection. A read method calls nothing else. */
-export const READ_ONLY = new Set(['version', 'deckNames', 'modelNames', 'findNotes', 'findCards', 'canAddNotes', 'notesInfo']);
+export const READ_ONLY = new Set(['version', 'deckNames', 'modelNames', 'findNotes', 'findCards', 'canAddNotes', 'notesInfo', 'guiSelectedNotes']);
 
 /** The one action that changes a note already in the collection. */
 export const UPDATES = new Set(['updateNote']);
@@ -139,7 +145,18 @@ function clozeOrds(text: string): number[] {
  * Without it, the older answer: a null id for each refused note.
  */
 export async function startFakeAnki(opts: { models?: string[]; decks?: string[]; strict?: boolean; port?: number } = {}): Promise<FakeAnki> {
-  const state: Omit<FakeAnki, 'url' | 'close' | 'addNote' | 'edit'> = { calls: [], models: opts.models ?? ['Basic', 'Cloze'], decks: opts.decks ?? ['Default'], media: [], notes: [], cards: [], duplicates: new Set(), stuck: new Set() };
+  const state: Omit<FakeAnki, 'url' | 'close' | 'addNote' | 'edit'> = { calls: [], models: opts.models ?? ['Basic', 'Cloze'], decks: opts.decks ?? ['Default'], media: [], notes: [], cards: [], duplicates: new Set(), stuck: new Set(), browsing: new Set() };
+  // Every tag the collection has seen, by its lower case: Anki keeps the first spelling, and a removed tag stays known.
+  const known = new Map<string, string>();
+  const tagged = (tags: string[]) => {
+    const out = new Map<string, string>();
+    for (const t of tags) {
+      const key = t.toLowerCase();
+      if (!known.has(key)) known.set(key, t);
+      if (!out.has(key)) out.set(key, known.get(key)!);
+    }
+    return [...out.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([, t]) => t);
+  };
   let nextId = 1000;
   // Anki's mod is whole seconds; here every change is a second later than the last.
   let clock = 1_700_000_000;
@@ -154,19 +171,19 @@ export async function startFakeAnki(opts: { models?: string[]; decks?: string[];
   };
   const store = (n: Record<string, unknown>, states?: FakeCardState[]): number => {
     const id = nextId++;
-    state.notes.push({ ...n, id, mod: ++clock });
+    state.notes.push({ ...n, tags: tagged((n.tags as string[] | undefined) ?? []), id, mod: ++clock });
     const text = (n.fields as Record<string, string>).Text ?? '';
     const ords = clozeOrds(text);
     (states ?? ords.map((): FakeCardState => 'new')).forEach((s, i) => state.cards.push({ id: nextId++, nid: id, ord: ords[i] ?? i, deck: n.deckName as string, state: s }));
     return id;
   };
-  // updateNote as AnkiConnect does it: unknown field names skipped, tags replaced, mod moved, a new cloze number a new card.
+  // updateNote as AnkiConnect does it: unknown field names skipped, tags replaced the way Anki tags, mod moved, a new cloze number a new card.
   const update = (id: number, change: { fields?: Record<string, string>; tags?: string[] }) => {
     const n = state.notes.find((o) => o.id === id);
     if (!n) throw new Error(`Note was not found: ${id}`);
     const fields = n.fields as Record<string, string>;
     for (const [name, value] of Object.entries(change.fields ?? {})) if (name in fields) fields[name] = value;
-    if (change.tags) n.tags = [...change.tags];
+    if (change.tags) n.tags = tagged(change.tags);
     n.mod = ++clock;
     const deck = state.cards.find((c) => c.nid === id)?.deck ?? (n.deckName as string);
     for (const ord of clozeOrds(fields.Text ?? '')) if (!state.cards.some((c) => c.nid === id && c.ord === ord)) state.cards.push({ id: nextId++, nid: id, ord, deck, state: 'new' });
@@ -237,6 +254,8 @@ export async function startFakeAnki(opts: { models?: string[]; decks?: string[];
             else if (!state.notes.some((o) => o.id === note.id)) throw new Error(`Note was not found: ${note.id}`);
             return reply(null);
           }
+          case 'guiSelectedNotes':
+            return reply([...state.browsing]);
           case 'canAddNotes':
             return reply((params.notes as Record<string, unknown>[]).map((n) => refusal(n) === null));
           case 'addNotes': {

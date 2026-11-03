@@ -173,16 +173,31 @@ time, with only the fields and tags that change. `dir` is the deck's folder
 - `.ape-anki-undo.json` — `{batches: [{at, deck, edits: [{noteId, before,
   after, changed}]}]}`, newest last: what each applied batch replaced.
 
-Three things in AnkiConnect's own code (2055492159/__init__.py) shape it:
-`updateNote` saves with `skip_undo_entry=True`, so Anki's Undo cannot take an
-edit back — the old version is written to `.ape-anki-undo.json` before any
-write; a field name the note lacks is skipped without an error — every name
-is checked against the note first; and a note open in the Browse window
-keeps its text while the call succeeds — every write is read back with
-`notesInfo`. Anki 26.5 on a scratch collection: a reworded note keeps each
-card's scheduling; a cloze number added makes a new card at once; one taken
-out leaves its card, blank, with its reviews, until Tools › Empty Cards
-deletes it. Text is compared NFC, as Anki stores it.
+Four things in AnkiConnect's own code (2055492159/__init__.py) shape it,
+each seen in Anki 26.5 with the add-on on 2026-11-03:
+
+- `updateNote` saves with `skip_undo_entry=True`, so Anki's Undo cannot take
+  an edit back — the old version is written to `.ape-anki-undo.json` before
+  any write.
+- A field name the note lacks is skipped without an error — every name is
+  checked against the note first.
+- Tags go in one at a time through Anki's own tagging, which sorts a note's
+  tags and spells each the way the collection already has it (`aetest`
+  comes back `AeTest`). Tags are compared as a set, in any case, and
+  deck.json and the undo get what Anki holds, read back.
+- A note shown in the Browse window's editor takes the write and reads back
+  changed, then gets its old text back from the editor as soon as the
+  selection moves on — after the read-back, so the read-back cannot catch
+  it. Before writing, `guiSelectedNotes` (a read) says what Browse has
+  selected; those notes are not written, and are reported with the reason.
+  An Edit window opened from review is not visible to AnkiConnect.
+
+Every write is still read back with `notesInfo`. Anki 26.5: a reworded note
+keeps each card's scheduling; a cloze number added makes a new card at once;
+one taken out leaves its card in place, empty and still due ("No cloze 2
+found on card" when it comes up), with its reviews, until Tools › Empty
+Cards deletes it. Text is compared NFC, as Anki stores it; HTML, entities
+and inline styles come back exactly as sent.
 
 - `anki/deckCards` params `{ deck }` → `{ reachable, error, deck, exists,
   notes }`: every note in the deck and its subdecks, oldest first, as
@@ -203,18 +218,21 @@ deletes it. Text is compared NFC, as Anki stores it.
   same note proposed twice. Entries that are not an edit at all are listed
   in `unreadable`. Reads only.
 - `anki/applyEdits` params `{ dir, deck, noteIds }` → `{ applied: [{
-  noteId, inDeckJson }], failed: [{ noteId, reason }], undoable }`: the
-  ticked edits, checked again at that moment, the old versions kept, each
-  written and read back. deck.json changes with them: a note whose model
+  noteId, inDeckJson }], failed: [{ noteId, reason }], undoable, emptied
+  }`: the ticked edits, checked again at that moment, any selected in the
+  Browse window left out, the old versions kept, each written and read
+  back. `emptied` counts the cards left empty by a cloze number taken out. deck.json changes with them: a note whose model
   and first field match the edit's before (or already its after, as a
   writer applying verdicts leaves it) takes the changed fields and tags,
   so the next `anki/send` adds nothing. Applied edits leave
   `anki-edits.json` (the file goes when none are left), and the snapshot
   is written again. Anki closed is `-32000`.
-- `anki/putBack` params `{ dir }` → `{ restored, skipped, undoable }`: the
-  last batch undone in Anki and deck.json. A note changed in Anki since the
-  edit is left as it is and skipped with the reason. Anki closed is
-  `-32000`.
+- `anki/putBack` params `{ dir }` → `{ restored, skipped, undoable,
+  emptied }`: the last batch undone in Anki and deck.json. A note changed
+  in Anki since the edit is left as it is and skipped with the reason; one
+  selected in the Browse window is skipped and stays undoable. `emptied`
+  counts cards an edit made that are left empty now its cloze number is
+  gone again. Anki closed is `-32000`.
 - `anki/dismissEdits` params `{ dir }` → `{ removed }`: `anki-edits.json`
   taken away, nothing in Anki changed.
 

@@ -628,11 +628,16 @@ adjudicator, in their fresh sessions, edit nothing and are not told. The line
 opens a panel over the deck (`agent/anki-edits.ts`): each change titled by
 its card, before and after with the words out struck and the words in
 marked, the agent's reason, and what to know first. One that takes a cloze
-number out starts unticked, because its card stays in Anki, blank, until
-Empty Cards deletes it with its reviews. **Apply ticked to Anki** writes
-them (`anki/applyEdits`); deck.json changes with Anki; **Put back the last
-change** undoes the last batch, in Anki and deck.json, unless the person
-changed the card in Anki since. While a proposal or an undo waits, the bar
+number out starts unticked, because its card stays in Anki, empty and still
+due, until Empty Cards deletes it with its reviews. Tags are shown as Anki
+will hold them: kept, going, and new, since Anki ignores order and keeps its
+own spelling of a tag it knows. **Apply ticked to Anki** writes them
+(`anki/applyEdits`); deck.json changes with Anki, as Anki holds it after the
+write; **Put back the last change** undoes the last batch, in Anki and
+deck.json, unless the person changed the card in Anki since. Both say how
+many cards they left empty. A card selected in Anki's Browse window is not
+written, by either: its editor would put the old text back as soon as the
+selection moved, after the app had read the change back as done. While a proposal or an undo waits, the bar
 has a **Review Anki edits** (or **Anki edits**) button, so it is not lost
 when the panel is closed. The engine's side is in course-protocol §2b,
 "Changing cards already in Anki".
@@ -642,7 +647,15 @@ card's note type; a card that should go is named by the agent, and the
 person deletes it in Anki. Only cards in the deck being worked on are
 changed. A verdict the writer applied to deck.json whose Anki edit the
 person does not tick leaves the two apart; the deliver step's line then
-says a send would add that card.
+says a send would add that card. An Edit window opened from review is not
+something AnkiConnect can see, so a card open there is not caught.
+
+Checked against Anki 26.5 and AnkiConnect on 2026-11-03, in a throwaway deck,
+through the engine's methods and then the panel over the bridge. That run
+found what the stand-in had not: Anki sorts and re-spells tags, which the
+first version read back as a failed write (so deck.json was not changed and
+the next send added a duplicate), and the Browse window's editor puts the
+old text back after the write rather than refusing it.
 
 **The mark (2026-10-18).** The banana is gone. The mark is a flywheel made
 of cards: six cards round a hub, each lying on the one before so every joint

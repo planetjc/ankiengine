@@ -1,14 +1,16 @@
 // Changing cards already in Anki (src/sidecar/anki-edits.ts), against the
-// fake in fake-anki.ts, which does what AnkiConnect's updateNote does: a
-// field name the note lacks is skipped without an error, and a note open in
-// Browse answers success and keeps its text.
+// fake in fake-anki.ts, which does what AnkiConnect's updateNote does in
+// Anki 26.5: a field name the note lacks is skipped without an error, tags
+// come back sorted and spelled the collection's way, and guiSelectedNotes
+// says what the Browse window has open.
 //
 // What is checked: the reads only read; an edit is refused, in words, when
 // it names a field the note lacks, a note outside the deck or one the agent
 // was not shown, or one changed in Anki since; a written edit keeps the
 // cards and their reviews, is read back, is undoable, and changes deck.json
-// with it, so the next Send to Anki adds nothing; Put back undoes it and
-// leaves alone a note the person changed since.
+// with it, so the next Send to Anki adds nothing; a note open in Browse is
+// not written; Put back undoes it and leaves alone a note the person
+// changed since.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -173,7 +175,7 @@ test('anki/applyEdits: the ticked edit written and read back, the cards and thei
   const cardsBefore = t.fake.cards.filter((c) => c.nid === t.hexo).map((c) => ({ ...c }));
 
   const r = await t.call<{ applied: { noteId: number; inDeckJson: boolean }[]; failed: unknown[]; undoable: number }>('anki/applyEdits', { dir: t.dir, deck: DECK, noteIds: [t.hexo] });
-  assert.deepEqual(r, { applied: [{ noteId: t.hexo, inDeckJson: true }], failed: [], undoable: 1 });
+  assert.deepEqual(r, { applied: [{ noteId: t.hexo, inDeckJson: true }], failed: [], undoable: 1, emptied: 0 });
   assert.equal(t.text(t.hexo), reworded);
   assert.deepEqual(t.fake.notes.find((n) => n.id === t.hexo)!.tags, ['bio', 'glycolysis']);
   assert.deepEqual(t.fake.cards.filter((c) => c.nid === t.hexo), cardsBefore, 'the same cards, studied as they were');
@@ -216,23 +218,27 @@ test('anki/applyEdits: a card the writer already changed in deck.json, as a verd
   assert.equal(await t.s.end(), 0);
 });
 
-test('anki/applyEdits: a cloze number added is a new card and the studied ones stay; one taken out leaves its card', { timeout: TIMEOUT }, async () => {
+test('anki/applyEdits: a cloze number added is a new card and the studied ones stay; one taken out leaves its card, counted as emptied, and so does Put back', { timeout: TIMEOUT }, async () => {
   const t = await setup();
   await t.call('anki/snapshot', { dir: t.dir, deck: DECK });
   t.propose([{ noteId: t.hexo, fields: { Text: '{{c1::Hexokinase}} phosphorylates {{c3::glucose}}' } }]);
-  const r = await t.call<{ applied: unknown[] }>('anki/applyEdits', { dir: t.dir, deck: DECK, noteIds: [t.hexo] });
+  const r = await t.call<{ applied: unknown[]; emptied: number }>('anki/applyEdits', { dir: t.dir, deck: DECK, noteIds: [t.hexo] });
   assert.equal(r.applied.length, 1);
+  assert.equal(r.emptied, 1, "c2's card is left empty");
   const cards = t.fake.cards.filter((c) => c.nid === t.hexo).map((c) => [c.ord, c.state]);
   assert.deepEqual(cards, [[0, 'review'], [1, 'learning'], [2, 'new']]);
+  const back = await t.call<{ restored: number; emptied: number }>('anki/putBack', { dir: t.dir });
+  assert.deepEqual([back.restored, back.emptied], [1, 1], "c2 has its text again; c3's new card is left empty");
+  assert.equal(t.text(t.hexo), t.a);
   await t.fake.close();
   assert.equal(await t.s.end(), 0);
 });
 
-test('anki/applyEdits: a note changed in Anki after the review, or open in Browse, is not counted as done; nothing is undone that was not changed', { timeout: TIMEOUT }, async () => {
+test('anki/applyEdits: a note changed in Anki after the review, or one Anki did not keep, is not counted as done; nothing is undone that was not changed', { timeout: TIMEOUT }, async () => {
   const t = await setup();
   await t.call('anki/snapshot', { dir: t.dir, deck: DECK });
   t.propose([{ noteId: t.hexo, fields: { Extra: 'Slide 4, top' } }, { noteId: t.pyr, fields: { Extra: 'Slide 9' } }]);
-  // Reviewed, then the person edits one card in Anki before pressing Apply; the other is open in Browse.
+  // Reviewed, then the person edits one card in Anki before pressing Apply; Anki answers the other's write and keeps nothing.
   await t.call('anki/edits', { dir: t.dir, deck: DECK });
   t.fake.edit(t.hexo, { fields: { Extra: 'the person wrote this' } });
   t.fake.stuck.add(t.pyr);
@@ -240,13 +246,74 @@ test('anki/applyEdits: a note changed in Anki after the review, or open in Brows
   assert.deepEqual(r.applied, []);
   assert.equal(r.failed.length, 2);
   assert.match(r.failed.find((f) => f.noteId === t.hexo)!.reason, /Changed in Anki since/);
-  assert.match(r.failed.find((f) => f.noteId === t.pyr)!.reason, /open in Anki's Browse window/);
+  assert.match(r.failed.find((f) => f.noteId === t.pyr)!.reason, /Anki did not keep the change/);
   assert.equal((t.fake.notes.find((n) => n.id === t.hexo)!.fields as Record<string, string>).Extra, 'the person wrote this', "the person's edit stands");
   assert.equal(r.undoable, 0, 'nothing changed, so nothing to put back');
   assert.ok(!existsSync(join(t.dir, '.ape-anki-undo.json')));
   assert.ok(existsSync(join(t.dir, 'anki-edits.json')), 'both still proposed');
   const deck = readFileSync(join(t.dir, 'deck.json'), 'utf8');
   assert.ok(!deck.includes('Slide 9'), 'deck.json follows only what Anki took');
+  await t.fake.close();
+  assert.equal(await t.s.end(), 0);
+});
+
+test('anki/applyEdits: tags come back as Anki holds them -- sorted, spelled as the collection has them -- and count as taken; deck.json and Put back use that', { timeout: TIMEOUT }, async () => {
+  const t = await setup();
+  // Another deck already spells it "Glycolysis": Anki keeps that spelling for every note.
+  t.fake.addNote('Course::Lecture 30', '{{c1::x}} elsewhere', ['new'], 'Custom Cloze', { tags: ['Glycolysis'] });
+  await t.call('anki/snapshot', { dir: t.dir, deck: DECK });
+  t.propose([{ noteId: t.hexo, tags: ['zeta', 'glycolysis', 'bio'] }]);
+  const r = await t.call<{ applied: { noteId: number; inDeckJson: boolean }[]; failed: unknown[] }>('anki/applyEdits', { dir: t.dir, deck: DECK, noteIds: [t.hexo] });
+  assert.deepEqual(r.failed, [], 'read back in another order and case, the tags are what was asked');
+  assert.deepEqual(r.applied, [{ noteId: t.hexo, inDeckJson: true }]);
+  assert.deepEqual(t.fake.notes.find((n) => n.id === t.hexo)!.tags, ['bio', 'Glycolysis', 'zeta']);
+  const deck = JSON.parse(readFileSync(join(t.dir, 'deck.json'), 'utf8')) as { notes: Content[] };
+  assert.deepEqual(deck.notes[0]!.tags, ['bio', 'Glycolysis', 'zeta'], 'deck.json holds what Anki holds');
+  const undo = JSON.parse(readFileSync(join(t.dir, '.ape-anki-undo.json'), 'utf8')) as { batches: { edits: { after: Content }[] }[] };
+  assert.deepEqual(undo.batches[0]!.edits[0]!.after.tags, ['bio', 'Glycolysis', 'zeta']);
+
+  await t.call('anki/snapshot', { dir: t.dir, deck: DECK });
+  t.propose([{ noteId: t.hexo, tags: ['ZETA', 'bio', 'glycolysis'] }]);
+  const same = await t.call<{ edits: Review[] }>('anki/edits', { dir: t.dir, deck: DECK });
+  assert.deepEqual(same.edits[0]!.problems, ['Nothing in it differs from what Anki has.'], 'order and case alone are no change to Anki');
+  await t.call('anki/dismissEdits', { dir: t.dir });
+
+  const back = await t.call<{ restored: number; skipped: unknown[] }>('anki/putBack', { dir: t.dir });
+  assert.deepEqual([back.restored, back.skipped], [1, []]);
+  assert.deepEqual(t.fake.notes.find((n) => n.id === t.hexo)!.tags, ['bio']);
+  assert.deepEqual((JSON.parse(readFileSync(join(t.dir, 'deck.json'), 'utf8')) as { notes: Content[] }).notes[0]!.tags, ['bio']);
+  await t.fake.close();
+  assert.equal(await t.s.end(), 0);
+});
+
+test("anki/applyEdits and anki/putBack: a note selected in Anki's Browse window is not written -- its editor would put the old text back -- and stays to try again", { timeout: TIMEOUT }, async () => {
+  const t = await setup();
+  await t.call('anki/snapshot', { dir: t.dir, deck: DECK });
+  t.propose([{ noteId: t.hexo, fields: { Extra: 'Slide 4, top' } }, { noteId: t.pyr, fields: { Extra: 'Slide 9' } }]);
+  t.fake.browsing.add(t.hexo);
+  const r = await t.call<{ applied: { noteId: number }[]; failed: { noteId: number; reason: string }[] }>('anki/applyEdits', { dir: t.dir, deck: DECK, noteIds: [t.hexo, t.pyr] });
+  assert.deepEqual(r.applied.map((a) => a.noteId), [t.pyr]);
+  assert.deepEqual(r.failed.map((f) => f.noteId), [t.hexo]);
+  assert.match(r.failed[0]!.reason, /selected in Anki's Browse window, which puts its old text back as soon as the selection moves/);
+  const wrote = t.fake.calls.filter((c) => c.action === 'updateNote').map((c) => (c.params.note as { id: number }).id);
+  assert.deepEqual(wrote, [t.pyr], 'nothing sent for the note open in Browse');
+  const left = JSON.parse(readFileSync(join(t.dir, 'anki-edits.json'), 'utf8')) as { noteId: number }[];
+  assert.deepEqual(left.map((e) => e.noteId), [t.hexo], 'still proposed');
+
+  t.fake.browsing.clear();
+  t.fake.browsing.add(t.pyr);
+  const later = await t.call<{ applied: unknown[] }>('anki/applyEdits', { dir: t.dir, deck: DECK, noteIds: [t.hexo] });
+  assert.equal(later.applied.length, 1, 'once Browse has moved on it goes');
+  // The last batch is hexo's; pyr's is before it.
+  t.fake.browsing.add(t.hexo);
+  const blocked = await t.call<{ restored: number; skipped: { reason: string }[]; undoable: number }>('anki/putBack', { dir: t.dir });
+  assert.equal(blocked.restored, 0);
+  assert.match(blocked.skipped[0]!.reason, /Browse window/);
+  assert.equal(blocked.undoable, 2, 'the batch waits to be put back');
+  t.fake.browsing.clear();
+  const done = await t.call<{ restored: number; undoable: number }>('anki/putBack', { dir: t.dir });
+  assert.deepEqual([done.restored, done.undoable], [1, 1]);
+  assert.equal((t.fake.notes.find((n) => n.id === t.hexo)!.fields as Record<string, string>).Extra, 'Slide 4');
   await t.fake.close();
   assert.equal(await t.s.end(), 0);
 });

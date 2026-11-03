@@ -75,3 +75,26 @@ test('files added after the steps ran are named, and the steps said to add to th
   assert.match(n, /Files added to this deck after its steps ran: study guide\.pdf, notes\.txt\. The steps run again on those alone/);
   assert.doesNotMatch(stepsNote(steps(null, 0), 'Bio::L1'), /Files added/);
 });
+
+test('a deck in Anki: the note says where its cards are read and how one is changed; a deck not in Anki is not told', () => {
+  const n = stepsNote(steps(null, 7), 'Bio::L1', [], { deck: 'Bio::L1', total: 12 });
+  assert.match(n, /Bio::L1 holds 12 notes, subdecks included/);
+  assert.match(n, /\.anki-cards\.json in the course folder, read from Anki just now/);
+  assert.match(n, /write anki-edits\.json in the course folder/);
+  assert.match(n, /"noteId": <from \.anki-cards\.json>/);
+  assert.match(n, /Keep each cloze number as it is/);
+  assert.match(n, /do not change deck\.json yourself/);
+  assert.match(n, /except when applying verdicts/);
+  assert.match(n, /AnkiEngine: edit anki/);
+  assert.match(stepsNote(steps(null, 7), 'Bio::L1', [], { deck: 'Bio::L1', total: 1 }), /holds one note/);
+  assert.doesNotMatch(stepsNote(steps(null, 7), 'Bio::L1'), /anki-edits|anki-cards/);
+});
+
+test('"AnkiEngine: edit anki" asks the app to show the proposed changes; edit with anything else moves nothing', () => {
+  const reply = 'I rewrote card 4 to match the slide.\n\n**AnkiEngine: edit anki**';
+  assert.deepEqual(directives(reply), [{ verb: 'edit', stage: 'anki' }]);
+  assert.equal(withoutDirectives(reply), 'I rewrote card 4 to match the slide.');
+  assert.deepEqual(directives('AnkiEngine: edit  Anki.'), [{ verb: 'edit', stage: 'anki' }]);
+  assert.deepEqual(directives('AnkiEngine: edit deck.json\nAnkiEngine: edit extract'), []);
+  assert.deepEqual(directives('AnkiEngine: done cards\nAnkiEngine: edit anki'), [{ verb: 'done', stage: 'cards' }, { verb: 'edit', stage: 'anki' }]);
+});

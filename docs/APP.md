@@ -609,6 +609,41 @@ field -- and to leave out a card that would ask the same thing again
 the words are src/pipeline/anki.ts). Anki closed changes nothing: the bar
 says what it always did, and the steps are told nothing of Anki.
 
+**Changing cards already in Anki (2026-11-03).** The agent can now propose
+changes to cards that are already in Anki, and the person decides which go
+in. Edited in place, a card keeps its reviews; a reworded copy sent as a new
+note would arrive as a second card beside the wrong one. That was also what
+happened after an audit: Apply verdicts fixed deck.json, and the next Send to
+Anki added the fixed card and left the old one.
+
+How it runs. Before every chat message and every step, when the deck is in
+Anki, the app writes the deck's notes in full -- id, fields, tags, how many
+cards are studied -- to `.anki-cards.json` in the deck folder
+(`anki/snapshot`, waiting on Anki 5 s at most), and the steps note
+(`agent/steps-note.ts`, `ankiEditsNote`) tells the agent where they are and
+how to propose a change: `anki-edits.json`, then a reply ending with
+`AnkiEngine: edit anki`. The writer applying verdicts gets the note too, so a
+fix to a card that is in Anki is also proposed for Anki; the auditor and the
+adjudicator, in their fresh sessions, edit nothing and are not told. The line
+opens a panel over the deck (`agent/anki-edits.ts`): each change titled by
+its card, before and after with the words out struck and the words in
+marked, the agent's reason, and what to know first. One that takes a cloze
+number out starts unticked, because its card stays in Anki, blank, until
+Empty Cards deletes it with its reviews. **Apply ticked to Anki** writes
+them (`anki/applyEdits`); deck.json changes with Anki; **Put back the last
+change** undoes the last batch, in Anki and deck.json, unless the person
+changed the card in Anki since. While a proposal or an undo waits, the bar
+has a **Review Anki edits** (or **Anki edits**) button, so it is not lost
+when the panel is closed. The engine's side is in course-protocol §2b,
+"Changing cards already in Anki".
+
+Not in this first version: deleting, moving, suspending, or changing a
+card's note type; a card that should go is named by the agent, and the
+person deletes it in Anki. Only cards in the deck being worked on are
+changed. A verdict the writer applied to deck.json whose Anki edit the
+person does not tick leaves the two apart; the deliver step's line then
+says a send would add that card.
+
 **The mark (2026-10-18).** The banana is gone. The mark is a flywheel made
 of cards: six cards round a hub, each lying on the one before so every joint
 shows a card edge, each written on (two lines from the top left) so the ring

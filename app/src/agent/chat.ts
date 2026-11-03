@@ -14,7 +14,8 @@ import { directives, withoutDirectives, type Directive } from './steps-note.js';
 
 /** The steps, as the chat needs them: the note sent with each message, and the lines the agent answers with. */
 export interface ChatSteps {
-  note(): string;
+  /** May wait on Anki: when the deck is there, the note says how its cards are read and changed. */
+  note(): string | Promise<string>;
   act(d: Directive): Promise<string>;
 }
 
@@ -292,7 +293,7 @@ export function mountChat(host: HTMLElement, sidecar: SidecarClient, bus: Bus, c
     current = null;
     try {
       // The note first, the person's words last: what they asked is what the turn answers.
-      const where = steps?.note();
+      const where = await steps?.note();
       const r = await sidecar.prompt(session.sessionId, where ? [{ type: 'text', text: where }, { type: 'text', text }] : [{ type: 'text', text }]);
       if (r.stopReason !== 'end_turn' && !r.steered) append('tool', `(stopped: ${r.stopReason})`, true);
     } catch (err) {

@@ -7,6 +7,8 @@
 // uses (from the deck's own media list, apkg-format.md §3), then the notes
 // added. No agent, no MCP server: the sidecar is a program and can POST.
 //
+// Changing a note already in Anki is anki-edits.ts's, and only there.
+//
 // It reads Anki back too, without changing anything: the decks it has, how
 // much of one has been studied, and which of a deck.json's notes it already
 // holds -- so the app can offer an existing deck's name and say what a send
@@ -115,7 +117,8 @@ class AnkiUnreachable extends Error {
   }
 }
 
-async function invoke<T>(url: string, action: string, params?: Record<string, unknown>): Promise<T> {
+/** One AnkiConnect action. Nothing listening is AnkiUnreachable; an error Anki gives is an Error in its words. */
+export async function invoke<T>(url: string, action: string, params?: Record<string, unknown>): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, version: 6, params: params ?? {} }) });
@@ -153,7 +156,7 @@ export async function ankiStatus(url = ANKI_CONNECT_URL): Promise<AnkiStatus> {
 }
 
 /** A read of the collection, answered as AnkiRead says; `blank` is the answer's shape with nothing in it. */
-async function reading<T extends object>(blank: T, read: () => Promise<T>): Promise<AnkiRead & T> {
+export async function reading<T extends object>(blank: T, read: () => Promise<T>): Promise<AnkiRead & T> {
   try {
     return { reachable: true, error: null, ...(await read()) };
   } catch (err) {

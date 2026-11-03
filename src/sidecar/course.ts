@@ -10,8 +10,9 @@ import { InvalidParams, type MethodHandler } from './methods.js';
 // What the stages write beside the material. None of it is material: listed,
 // it became a tile on the deck screen and a "material" linked into the next
 // stage's prompt, so the writer was handed the audit of its own deck as a source.
-// class.md and exams.json are the class brief's, written beside a class's files.
-const ARTIFACTS = ['inventory.md', 'plan.md', 'deck.json', 'flags.json', 'review.html', 'audit.md', 'audit.json', 'verdicts.md', 'class.md', 'exams.json'] as const;
+// class.md and exams.json are the class brief's, written beside a class's files;
+// anki-edits.json is the agent's proposed changes to cards already in Anki.
+const ARTIFACTS = ['inventory.md', 'plan.md', 'deck.json', 'flags.json', 'review.html', 'audit.md', 'audit.json', 'verdicts.md', 'class.md', 'exams.json', 'anki-edits.json'] as const;
 // Where the page puts what it extracted from a source file: text.md and one
 // image per page under `_extracted/<relPath of the source>/`. Not material,
 // so not listed as files; reported as `extracted` instead.

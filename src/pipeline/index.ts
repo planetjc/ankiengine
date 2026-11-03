@@ -324,9 +324,11 @@ export interface Runner {
  * which steps are done, which is running, what the agent may do about it --
  * sent after the stage's own blocks. A writer that was only ever told its
  * current step answered a note mid-extract with "I already extracted it" and
- * set off on the rest of the process its own way.
+ * set off on the rest of the process its own way. The writer applying
+ * verdicts is given it too: it says which cards are in Anki already, and a
+ * fix to one of those goes to Anki as an edit, not as a second card.
  */
-export function makeRunner(client: PipelineClient, conn: ConnectionLike, courseDir: string, deckName: () => string, context?: () => string, options?: () => StageOptions): Runner {
+export function makeRunner(client: PipelineClient, conn: ConnectionLike, courseDir: string, deckName: () => string, context?: () => string | Promise<string>, options?: () => StageOptions): Runner {
   const writer = conn.session!.sessionId;
   let active: string | null = null;
   const prompt = async (sessionId: string, blocks: ContentBlock[]): Promise<{ stopReason: string }> => {
@@ -340,7 +342,7 @@ export function makeRunner(client: PipelineClient, conn: ConnectionLike, courseD
   return {
     async run(stage) {
       const blocks = await stageBlocks(client, stage, courseDir, deckName(), options?.());
-      const where = context?.();
+      const where = await context?.();
       if (where) blocks.push({ type: 'text', text: where });
       const { stopReason } = await prompt(writer, blocks);
       let artifactText: string | null = null;
@@ -377,7 +379,10 @@ export function makeRunner(client: PipelineClient, conn: ConnectionLike, courseD
       return { stopReason, verdicts };
     },
     async applyVerdicts() {
-      return prompt(writer, await applyVerdictsBlocks(client, courseDir));
+      const blocks = await applyVerdictsBlocks(client, courseDir);
+      const where = await context?.();
+      if (where) blocks.push({ type: 'text', text: where });
+      return prompt(writer, blocks);
     },
     activeSession: () => active,
   };

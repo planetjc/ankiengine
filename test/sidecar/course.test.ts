@@ -134,8 +134,8 @@ const COURSE_FILES: Array<[string, string | Buffer, string, string]> = [
   ['video/clip.mp4', Buffer.from('\0\0\0\x1cftypisom', 'latin1'), 'video', 'video/mp4'],
   ['weird.xyz', 'unknown extension\n', 'other', 'application/octet-stream'],
 ];
-const SKIPPED = ['.DS_Store', '.hidden/secret.md', 'node_modules/x/index.js'];
-const ARTIFACTS = ['inventory.md', 'plan.md', 'deck.json', 'flags.json', 'review.html', 'audit.md', 'audit.json', 'verdicts.md', 'out.apkg'];
+const SKIPPED = ['.DS_Store', '.hidden/secret.md', 'node_modules/x/index.js', '.anki-cards.json', '.ape-anki-undo.json'];
+const ARTIFACTS = ['inventory.md', 'plan.md', 'deck.json', 'flags.json', 'review.html', 'audit.md', 'audit.json', 'verdicts.md', 'anki-edits.json', 'out.apkg'];
 const NO_ARTIFACTS = { inventory: false, plan: false, deck: false, flags: false, review: false };
 const EXPECTED_FILES = COURSE_FILES.map(([relPath, content, kind, mimeType]) => ({ name: basename(relPath), relPath, bytes: bytesOf(content), kind, mimeType }));
 /** What the person brought: the top of the folder, not a subfolder, not an unknown kind. */

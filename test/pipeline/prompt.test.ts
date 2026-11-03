@@ -77,6 +77,21 @@ test('a stage run carries the shell\'s note on where the deck stands, after the 
   assert.ok(!sent[0]!.some((b) => 'text' in b && b.text.startsWith('Steps:')), 'no note when the shell gives none');
 });
 
+test('the note may wait on Anki before it is sent; the writer applying verdicts is given it, the auditor in its fresh session is not', async () => {
+  const sent: { id: string; blocks: ContentBlock[] }[] = [];
+  const c = client({ prompt: async (id, blocks) => (sent.push({ id, blocks }), { stopReason: 'end_turn' }) });
+  const conn = { connectionId: 'k', session: { sessionId: 'w' } };
+  const note = async () => 'Steps: audit — running. This deck is in Anki already.';
+  const runner = makeRunner(c, conn as never, '/c', () => 'Deck', note);
+  await runner.run(EXTRACT);
+  assert.deepEqual(sent[0]!.blocks.at(-1), { type: 'text', text: 'Steps: audit — running. This deck is in Anki already.' }, 'awaited, not sent as a promise');
+  await runner.applyVerdicts();
+  assert.equal(sent[1]!.id, 'w');
+  assert.deepEqual(sent[1]!.blocks.at(-1), { type: 'text', text: 'Steps: audit — running. This deck is in Anki already.' });
+  await runner.audit();
+  assert.ok(!sent[2]!.blocks.some((b) => 'text' in b && b.text.startsWith('Steps:')), 'the auditor edits nothing and is not told how');
+});
+
 // A deck in a class: the class's brief with every writing step, and the exam
 // date with the student's rate only where the deck is sized -- organize.
 const ORGANIZE = WRITING_STAGES.find((w) => w.id === 'organize')!;

@@ -26,12 +26,14 @@ import {
   type Runner,
   type StageId,
 } from '../../../dist/pipeline/index.js';
-import { EngineError, type ConnectResult, type Coverage, type Flag, type SidecarClient, type SendToAnkiResult } from '../engine/client.js';
+import { ANKI_WAIT_MS } from '../../../dist/pipeline/anki.js';
+import { EngineError, type AnkiEditsReview, type ConnectResult, type Coverage, type Flag, type SidecarClient, type SendToAnkiResult } from '../engine/client.js';
+import { appliedLine, putBackLine, renderEdits } from './anki-edits.js';
 import type { Bus } from './bus.js';
 import { mergeFlags } from './flags.js';
 import { ankiReader, inAnkiLine } from './in-anki.js';
 import { perDeck } from './per-deck.js';
-import { STAGES, stepsNote, type Directive, type StepState } from './steps-note.js';
+import { STAGES, stepsNote, type Directive, type InAnki, type StepState } from './steps-note.js';
 import { readNewPerDay } from './study.js';
 
 /** Silence long enough to mention, and long enough to worry about. */
@@ -118,6 +120,9 @@ const COVERS: Partial<Record<StageId, { file: MadeFile; key: 'inventory' | 'plan
  * than trashing the whole file. A dotfile: never material, never listed.
  */
 const BEFORE = '.ape-before.json';
+/** The agent's proposed changes to cards in Anki, and what applied ones replaced (src/sidecar/anki-edits.ts). */
+const ANKI_EDITS = 'anki-edits.json';
+const ANKI_UNDO = '.ape-anki-undo.json';
 type Before = Partial<Record<MadeFile, { text: string; from: string[]; unaudited: number | null }>>;
 
 /** "a.pdf", "a.pdf and b.txt", "3 files". */
@@ -153,8 +158,8 @@ export interface Stages {
   refresh(): Promise<void>;
   /** What is running, or null; a deck is not switched out from under a run. */
   busy(): string | null;
-  /** The note on where the deck stands, for the agent (steps-note.ts). */
-  note(): string;
+  /** The note on where the deck stands, for the agent (steps-note.ts); reads Anki first, so it may wait on it. */
+  note(): Promise<string>;
   /** Acts on one line the agent ended a reply with, after checking it; says what happened, for the chat. */
   act(d: Directive): Promise<string>;
   /** Anki opened or closed: the deliver step reads what it has again. */
@@ -189,7 +194,7 @@ export function mountStages(rail: HTMLOListElement, bar: HTMLElement, gate: HTML
   /** Stages the user asked to run again despite an artifact already existing. */
   const force = new Set<StageId>();
   // What the folder says, as of the last refresh.
-  let has = { inventory: false, plan: false, deck: false, audit: false, verdicts: false, flags: 0 };
+  let has = { inventory: false, plan: false, deck: false, audit: false, verdicts: false, flags: 0, ankiEdits: false, ankiUndo: false };
   // What happened this session and leaves no file: reviews looked at, the preview opened, the export written.
   const reviewed = new Set<StageId>();
   let previewed = false;
@@ -523,6 +528,8 @@ export function mountStages(rail: HTMLOListElement, bar: HTMLElement, gate: HTML
       exportedTo !== null && a.stage === 'deliver' ? 'Done' : adding ? `Adding ${adding} file${adding === 1 ? '' : 's'} · step ${n} of ${STAGES.length}` : `Next · step ${n} of ${STAGES.length}`
     }</span><strong>${esc(a.stage)}</strong><span class="nb-hint">${esc(a.hint)}</span></div>
       <div class="nb-actions">${
+        has.ankiEdits ? '<button type="button" data-anki-edits="1" class="quiet">Review Anki edits</button>' : has.ankiUndo ? '<button type="button" data-anki-edits="1" class="quiet">Anki edits</button>' : ''
+      }${
         canThrough ? `<button type="button" data-through="1" class="quiet" title="Extract, organize, cards and audit in a row, with no stops; come back to the findings.">Run to audit</button>` : ''
       }${a.secondary ? `<button type="button" data-secondary="1" class="quiet">${esc(a.secondary.label)}</button>` : ''}${
         needsAgent ? `<button type="button" data-settings="1">Set up an agent in Settings</button>` : `<button type="button" data-go="1">${esc(a.button)}</button>`
@@ -546,6 +553,7 @@ export function mountStages(rail: HTMLOListElement, bar: HTMLElement, gate: HTML
     }
     if (b.dataset.settings) return host.openSettings();
     if (b.dataset.through) return void runThrough();
+    if (b.dataset.ankiEdits) return void showAnkiEdits();
     const a = action();
     if (b.dataset.go) void a.go();
     else if (b.dataset.secondary && a.secondary) void a.secondary.go();
@@ -563,9 +571,12 @@ export function mountStages(rail: HTMLOListElement, bar: HTMLElement, gate: HTML
       const audit = artifacts.deck ? await sidecar.readCourse(dir, 'audit.md').then(() => true, () => false) : false;
       const verdicts = artifacts.deck ? await sidecar.readCourse(dir, 'verdicts.md').then(() => true, () => false) : false;
       const flags = artifacts.deck ? await sidecar.readFlags(`${dir}/deck.json`).then((r) => r.flags.length, () => 0) : 0;
-      has = { inventory: artifacts.inventory, plan: artifacts.plan, deck: artifacts.deck, audit, verdicts, flags };
+      // Changes the agent proposed to cards in Anki, and ones applied that can be put back: files only, Anki is not asked.
+      const ankiEdits = await sidecar.readCourse(dir, ANKI_EDITS).then(() => true, () => false);
+      const ankiUndo = await sidecar.readCourse(dir, ANKI_UNDO).then(() => true, () => false);
+      has = { inventory: artifacts.inventory, plan: artifacts.plan, deck: artifacts.deck, audit, verdicts, flags, ankiEdits, ankiUndo };
     } catch {
-      has = { inventory: false, plan: false, deck: false, audit: false, verdicts: false, flags: 0 };
+      has = { inventory: false, plan: false, deck: false, audit: false, verdicts: false, flags: 0, ankiEdits: false, ankiUndo: false };
       cov = null;
     }
     rail.querySelectorAll<HTMLLIElement>('li').forEach((li) => li.classList.toggle('done', done(li.dataset.stage as StageId)));
@@ -992,6 +1003,8 @@ export function mountStages(rail: HTMLOListElement, bar: HTMLElement, gate: HTML
       if (r.stopReason === 'end_turn') {
         await sidecar.writeFlags(`${dir}/deck.json`, []).catch(() => undefined);
         await sidecar.deleteCourse(dir, 'verdicts.md').catch(() => undefined);
+        // A fix to a card already in Anki is also proposed as an edit to it (steps-note.ts).
+        if (await sidecar.readCourse(dir, ANKI_EDITS).then(() => true, () => false)) host.say('verdicts applied — some fixed cards are in Anki already: Review Anki edits, in the bar, to change them there');
       }
       previewed = true;
       await host.openDeck(dir);
@@ -1003,7 +1016,8 @@ export function mountStages(rail: HTMLOListElement, bar: HTMLElement, gate: HTML
     }
   }
 
-  function note(): string {
+  async function note(): Promise<string> {
+    const anki = await inAnkiNow();
     const nextStage = busy ? null : action().stage;
     // The audit's sub-steps (adjudicating, applying verdicts) run under the audit.
     const runningStage = busy ? ((STAGES as readonly string[]).includes(busy) ? (busy as StageId) : 'audit') : null;
@@ -1013,7 +1027,63 @@ export function mountStages(rail: HTMLOListElement, bar: HTMLElement, gate: HTML
     });
     // Files no step after them has been given yet: what the steps are bringing through.
     const pending = behind().audit ? (cov?.materials ?? []).filter((f) => !(cov?.audit ?? cov?.deck ?? cov?.plan ?? cov?.inventory)?.covers.includes(f)) : [];
-    return stepsNote(steps, host.deckName(), pending);
+    return stepsNote(steps, host.deckName(), pending, anki);
+  }
+
+  // ---- changes to cards already in Anki ------------------------------------------------
+  // The agent proposes them in anki-edits.json; the person reads each one
+  // here, before and after, and ticks the ones to make (anki-edits.ts). The
+  // engine checks them again and writes them (src/sidecar/anki-edits.ts).
+
+  /**
+   * The deck in Anki, read into .anki-cards.json for the agent just before
+   * it is told about it; null when Anki is closed, lacks the deck, or holds
+   * no notes in it. A dialog open in Anki holds AnkiConnect's answer, so the
+   * note goes without it after ANKI_WAIT_MS.
+   */
+  async function inAnkiNow(): Promise<InAnki | null> {
+    const dir = host.courseDir();
+    const name = host.deckName();
+    if (!dir || !name) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), ANKI_WAIT_MS)));
+    try {
+      const r = await Promise.race([sidecar.ankiSnapshot(dir, name).catch(() => null), late]);
+      return r && r.reachable && r.exists && r.total > 0 ? { deck: r.deck, total: r.total } : null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** The panel, read again from the folder and Anki; `said` is what the last button did. */
+  async function showAnkiEdits(said = ''): Promise<AnkiEditsReview | null> {
+    const dir = host.courseDir();
+    if (!dir) return null;
+    try {
+      const r = await sidecar.ankiEdits(dir, host.deckName());
+      showGate(renderEdits(r, said));
+      return r;
+    } catch (err) {
+      host.say(err instanceof EngineError ? err.message : String(err), true);
+      return null;
+    }
+  }
+
+  /** One of the panel's buttons: refused while a step runs (it may be writing deck.json), then said, then the panel again. */
+  async function ankiEditsButton(go: () => Promise<string>, refuse: string | null = null): Promise<void> {
+    if (refuse) return host.say(refuse, true);
+    if (busy) return host.say(`${busy} is still running — change cards in Anki once it finishes`, true);
+    let line: string;
+    try {
+      line = await go();
+    } catch (err) {
+      return host.say(err instanceof EngineError ? err.message : String(err), true);
+    }
+    host.say(line);
+    inAnki = null; // what a send adds has changed with deck.json
+    await refresh();
+    if (has.ankiEdits || has.ankiUndo) await showAnkiEdits(line);
+    else hideGate();
   }
 
   /**
@@ -1025,6 +1095,14 @@ export function mountStages(rail: HTMLOListElement, bar: HTMLElement, gate: HTML
   async function act(d: Directive): Promise<string> {
     if (!host.courseDir()) return `no deck is open; ${d.stage} is left as it is`;
     await refresh();
+    if (d.verb === 'edit') {
+      if (!has.ankiEdits) return `there is no ${ANKI_EDITS} in the course folder, so there is nothing to show`;
+      const r = await showAnkiEdits();
+      if (!r) return 'the changes could not be read';
+      if (!r.reachable) return `${r.error ?? 'Anki could not be read'} — the changes wait in ${ANKI_EDITS}`;
+      const ready = r.edits.filter((e) => e.problems.length === 0).length;
+      return `▸ ${r.edits.length} change${r.edits.length === 1 ? '' : 's'} to cards in Anki shown to the person${ready < r.edits.length ? ` — ${r.edits.length - ready} cannot go as written, and say why` : ''}`;
+    }
     const { stage } = d;
     if (d.verb === 'done') {
       const file = FILE[stage];
@@ -1093,6 +1171,11 @@ export function mountStages(rail: HTMLOListElement, bar: HTMLElement, gate: HTML
     else if (b.dataset.discardYes) void discard();
     else if (b.dataset.adjudicate) void adjudicate();
     else if (b.dataset.apply) void applyVerdicts();
+    else if (b.dataset.ankiApply) {
+      const ids = [...gate.querySelectorAll<HTMLInputElement>('input[data-anki-note]:checked')].map((i) => Number(i.dataset.ankiNote));
+      void ankiEditsButton(() => sidecar.ankiApplyEdits(dir, host.deckName(), ids).then(appliedLine), ids.length ? null : 'tick at least one change to apply');
+    } else if (b.dataset.ankiDismiss) void ankiEditsButton(() => sidecar.ankiDismissEdits(dir).then(() => 'The proposal is set aside; nothing in Anki changed.'));
+    else if (b.dataset.ankiPutback) void ankiEditsButton(() => sidecar.ankiPutBack(dir).then(putBackLine));
     else if (b.dataset.rerun) {
       force.add(b.dataset.rerun as StageId);
       void run(b.dataset.rerun as StageId);

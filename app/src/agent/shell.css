@@ -721,6 +721,35 @@
 .cs-brief, .cs-when { color: var(--muted); font-size: 12px; }
 .cs-exam { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12.5px; }
 .gate-lead { margin: 0; padding: 10px 18px 0; font-size: 13px; color: var(--fg); }
+
+/* ---- changes to cards in Anki (anki-edits.ts) ---------------------------------- */
+/* The agent's proposal, one card at a time: before and after in one run,
+   the words out struck, the words in banana. Nothing goes without a tick. */
+.ae-body { overflow: auto; padding-bottom: 14px; }
+.ae-said { color: var(--good); }
+.ae-list { list-style: none; margin: 10px 0 0; padding: 0 18px; display: flex; flex-direction: column; gap: 10px; }
+.ae-edit { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--bg); }
+.ae-edit.blocked { opacity: .78; }
+.ae-head { display: flex; align-items: center; gap: 9px; font-size: 13.5px; cursor: pointer; }
+.ae-edit.blocked .ae-head { cursor: default; }
+.ae-head input { accent-color: var(--banana); width: 15px; height: 15px; flex: none; }
+.ae-why { margin: 6px 0 0 24px; font-size: 12.5px; color: var(--muted); }
+.ae-field { margin: 8px 0 0 24px; }
+.ae-name {
+  display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .14em; color: var(--muted);
+  font-family: var(--font-mono); font-variation-settings: var(--voice-mono);
+}
+.ae-diff {
+  margin-top: 3px; font-family: var(--font-mono); font-variation-settings: var(--voice-mono);
+  font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.ae-diff del { color: var(--bad); text-decoration: line-through; text-decoration-thickness: 1px; }
+.ae-diff ins { text-decoration: none; background: var(--banana); color: var(--on-banana); border-radius: 3px; padding: 0 2px; }
+.ae-problem, .ae-warn, .ae-note { margin: 6px 0 0 24px; font-size: 12.5px; }
+.ae-problem { color: var(--bad); }
+.ae-warn { color: var(--warn); }
+.ae-note { color: var(--muted); }
+.ae-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 18px 0; }
 .set-rate { display: inline-flex; align-items: center; gap: 10px; font-size: 13.5px; }
 .set-rate input {
   width: 8ch; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px;

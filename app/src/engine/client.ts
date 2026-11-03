@@ -10,6 +10,7 @@
 
 import { EngineError, type EngineHost, type ReverseRequest } from './host.js';
 import type { PipelineClient } from '../../../dist/pipeline/index.js';
+import type { ApplyResult, EditsReview, PutBackResult, SnapshotResult } from '../../../dist/sidecar/anki-edits.js';
 
 export { EngineError, type EngineHost, type EngineInfo, type ReverseRequest } from './host.js';
 
@@ -290,6 +291,11 @@ export interface AnkiExisting extends AnkiRead {
   inAnki: boolean[];
 }
 
+// ---- anki/* edits (src/sidecar/anki-edits.ts) -------------------------------------
+// The one place a note already in Anki is changed: the agent proposes in
+// anki-edits.json, the person ticks, the engine writes and reads back.
+export type { ApplyResult as AnkiApplyResult, EditReview as AnkiEditReview, EditsReview as AnkiEditsReview, PutBackResult as AnkiPutBackResult, SnapshotResult as AnkiSnapshot } from '../../../dist/sidecar/anki-edits.js';
+
 export type SidecarClient = ReturnType<typeof makeSidecarClient>;
 
 /** Every method of the sidecar, bound to one host. Satisfies PipelineClient. */
@@ -319,6 +325,18 @@ export function makeSidecarClient(host: EngineHost) {
     ankiExisting: (path: string, deckName?: string) => call<AnkiExisting>('anki/existing', deckName ? { path, deckName } : { path }),
     /** What a deck in Anki already holds, for organize and cards. Reads only. */
     ankiDeckNotes: (deck: string, limit?: number) => call<AnkiDeckNotes>('anki/deckNotes', limit === undefined ? { deck } : { deck, limit }),
+
+    // anki/* edits: change cards already in Anki, only as the person ticks them (src/sidecar/anki-edits.ts)
+    /** The deck in Anki, in full, written beside the material as .anki-cards.json for the agent. Reads Anki only. */
+    ankiSnapshot: (dir: string, deck: string) => call<SnapshotResult>('anki/snapshot', { dir, deck }),
+    /** The agent's anki-edits.json, checked against Anki as it is now. Reads only. */
+    ankiEdits: (dir: string, deck: string) => call<EditsReview>('anki/edits', { dir, deck }),
+    /** The ticked edits written to Anki, read back, and deck.json changed with them. Anki closed is an error. */
+    ankiApplyEdits: (dir: string, deck: string, noteIds: number[]) => call<ApplyResult>('anki/applyEdits', { dir, deck, noteIds }),
+    /** The agent's proposal set aside, unapplied. */
+    ankiDismissEdits: (dir: string) => call<{ removed: boolean }>('anki/dismissEdits', { dir }),
+    /** The last applied batch undone in Anki and deck.json. Anki closed is an error. */
+    ankiPutBack: (dir: string) => call<PutBackResult>('anki/putBack', { dir }),
 
     readFlags: (path: string) => call<{ flags: Flag[]; flagsPath: string }>('flags/read', { path }),
     writeFlags: (path: string, flags: Flag[]) => call<{ flagsPath: string; count: number }>('flags/write', { path, flags }),

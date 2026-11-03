@@ -157,6 +157,67 @@ any case. Checked against Anki 26.5's own search on a scratch collection;
   cards steps are told the deck already holds (src/pipeline/anki.ts, read
   through `StageOptions.anki`); a step waits on Anki 5 s at most.
 
+### Changing cards already in Anki (added 2026-11-03)
+
+The one place a note already in the collection is changed
+(`src/sidecar/anki-edits.ts`). The agent proposes, the person ticks, the
+engine writes. The only write is AnkiConnect's `updateNote`, one note at a
+time, with only the fields and tags that change. `dir` is the deck's folder
+(a missing one is `-32602`). The files, all in `dir`:
+
+- `.anki-cards.json` — the deck in Anki, in full, for the agent to read.
+  Written by `anki/snapshot`; a dotfile, so never material.
+- `anki-edits.json` — what the agent proposes: `{"edits": [{"noteId",
+  "fields": {name: whole new text}, "tags": [whole new list], "why"}]}`, or
+  the bare list. An artifact, so never material.
+- `.ape-anki-undo.json` — `{batches: [{at, deck, edits: [{noteId, before,
+  after, changed}]}]}`, newest last: what each applied batch replaced.
+
+Three things in AnkiConnect's own code (2055492159/__init__.py) shape it:
+`updateNote` saves with `skip_undo_entry=True`, so Anki's Undo cannot take an
+edit back — the old version is written to `.ape-anki-undo.json` before any
+write; a field name the note lacks is skipped without an error — every name
+is checked against the note first; and a note open in the Browse window
+keeps its text while the call succeeds — every write is read back with
+`notesInfo`. Anki 26.5 on a scratch collection: a reworded note keeps each
+card's scheduling; a cloze number added makes a new card at once; one taken
+out leaves its card, blank, with its reviews, until Tools › Empty Cards
+deletes it. Text is compared NFC, as Anki stores it.
+
+- `anki/deckCards` params `{ deck }` → `{ reachable, error, deck, exists,
+  notes }`: every note in the deck and its subdecks, oldest first, as
+  `{ noteId, modelName, fields (in the note type's order), tags, mod,
+  cards, studied }`; `studied` counts the note's cards outside `is:new`.
+  Reads only.
+- `anki/snapshot` params `{ dir, deck }` → `{ reachable, error, deck,
+  exists, total, path }`: that read written to `.anki-cards.json`. Anki
+  closed, or no such deck: the file is removed and `path` is null, so
+  nothing stale is read as current.
+- `anki/edits` params `{ dir, deck }` → `{ reachable, error, deck,
+  proposed, edits, unreadable, undoable }`: `anki-edits.json` checked
+  against Anki now. Each edit is `{ noteId, why, before, after, changed,
+  cards, studied, problems, clozeRemoved, clozeAdded }`. A problem stops
+  it: no such note; not in the deck; not in `.anki-cards.json` (the agent
+  was not shown it); changed in Anki since that file was written; a field
+  name the note lacks; nothing differs; the first field left empty; the
+  same note proposed twice. Entries that are not an edit at all are listed
+  in `unreadable`. Reads only.
+- `anki/applyEdits` params `{ dir, deck, noteIds }` → `{ applied: [{
+  noteId, inDeckJson }], failed: [{ noteId, reason }], undoable }`: the
+  ticked edits, checked again at that moment, the old versions kept, each
+  written and read back. deck.json changes with them: a note whose model
+  and first field match the edit's before (or already its after, as a
+  writer applying verdicts leaves it) takes the changed fields and tags,
+  so the next `anki/send` adds nothing. Applied edits leave
+  `anki-edits.json` (the file goes when none are left), and the snapshot
+  is written again. Anki closed is `-32000`.
+- `anki/putBack` params `{ dir }` → `{ restored, skipped, undoable }`: the
+  last batch undone in Anki and deck.json. A note changed in Anki since the
+  edit is left as it is and skipped with the reason. Anki closed is
+  `-32000`.
+- `anki/dismissEdits` params `{ dir }` → `{ removed }`: `anki-edits.json`
+  taken away, nothing in Anki changed.
+
 ## 3. What the oracle must prove
 
 - `method/list`/`read` against a temp dir with three `.md` files (one with

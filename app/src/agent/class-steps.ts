@@ -300,6 +300,7 @@ export function mountClassSteps(line: HTMLElement, gate: HTMLElement, host: Clas
   }
 
   async function act(d: Directive): Promise<string> {
+    if (d.verb === 'edit') return `this is the class ${host.current()?.folder ?? ''}, not a deck: cards in Anki are changed from the deck they belong to`;
     return `this is the class ${host.current()?.folder ?? ''}, not a deck: it has no ${d.stage} step`;
   }
 

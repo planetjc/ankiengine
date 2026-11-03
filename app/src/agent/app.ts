@@ -295,7 +295,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   let lastDecks: DeckSummary[] = [];
   let lastSemesters: Semester[] = [];
   /** Whichever steps the open workspace has: a deck's eight, or a class's one. */
-  const steps = (): { busy(): string | null; refresh(): Promise<void>; setConnection(c: ConnectResult | null): void; note(): string; act: Stages['act'] } => (openClass ? classSteps : stages);
+  const steps = (): { busy(): string | null; refresh(): Promise<void>; setConnection(c: ConnectResult | null): void; note(): string | Promise<string>; act: Stages['act'] } => (openClass ? classSteps : stages);
   const busyNow = (): string | null => stages.busy() ?? classSteps.busy();
   const inFolder = (name: string, folder: string): boolean => name === folder || name.startsWith(`${folder}::`);
 

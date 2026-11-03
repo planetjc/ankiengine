@@ -11,6 +11,14 @@
 // case, with `*` and `_` as wildcards unless escaped and an unknown escape
 // refused; `is:new`, `is:learn`, `is:review`, negated with `-`. Anything
 // else is an error, so a query Anki would read differently fails here too.
+//
+// updateNote is AnkiConnect's as its source has it (2055492159/__init__.py):
+// a field name the note does not have is skipped without a word, tags are
+// replaced, and the note's mod time moves. A cloze number new to the text
+// makes a new card; one taken out leaves its card where it is, blank, as
+// Anki 26.5 does (checked on a scratch collection). A note in `stuck` is
+// one open in Anki's Browse window: the update answers success and changes
+// nothing, the add-on's documented caveat.
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -26,6 +34,8 @@ export type FakeCardState = 'new' | 'learning' | 'review' | 'relearning';
 export interface FakeCard {
   id: number;
   nid: number;
+  /** The cloze number it is for, from 0. */
+  ord: number;
   deck: string;
   state: FakeCardState;
 }
@@ -41,13 +51,20 @@ export interface FakeAnki {
   cards: FakeCard[];
   /** Field Text values that addNotes should refuse as duplicates. */
   duplicates: Set<string>;
+  /** Notes open in Anki's Browse window: updateNote answers success and changes nothing. */
+  stuck: Set<number>;
   /** A note already in the collection, as if studied there: one card per state given. */
-  addNote(deck: string, text: string, states?: FakeCardState[], modelName?: string): number;
+  addNote(deck: string, text: string, states?: FakeCardState[], modelName?: string, extra?: { fields?: Record<string, string>; tags?: string[] }): number;
+  /** The person changes a note in Anki by hand. */
+  edit(id: number, change: { fields?: Record<string, string>; tags?: string[] }): void;
   close(): Promise<void>;
 }
 
 /** Every action that only reads the collection. A read method calls nothing else. */
 export const READ_ONLY = new Set(['version', 'deckNames', 'modelNames', 'findNotes', 'findCards', 'canAddNotes', 'notesInfo']);
+
+/** The one action that changes a note already in the collection. */
+export const UPDATES = new Set(['updateNote']);
 
 const ESCAPABLE = '\\"*_:()-';
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -110,9 +127,10 @@ function cardMatcher(query: string): (card: FakeCard) => boolean {
   return (card) => tests.every((t) => t(card));
 }
 
-/** How many cards a cloze note makes: one per distinct cloze number, at least one. */
-function clozeCount(text: string): number {
-  return Math.max(1, new Set([...text.matchAll(/\{\{c(\d+)::/g)].map((m) => m[1])).size);
+/** The card ords a cloze note makes: one per distinct cloze number, from 0; at least the first. */
+function clozeOrds(text: string): number[] {
+  const ords = [...new Set([...text.matchAll(/\{\{c(\d+)::/g)].map((m) => Number(m[1]) - 1))].sort((a, b) => a - b);
+  return ords.length ? ords : [0];
 }
 
 /**
@@ -121,8 +139,10 @@ function clozeCount(text: string): number {
  * Without it, the older answer: a null id for each refused note.
  */
 export async function startFakeAnki(opts: { models?: string[]; decks?: string[]; strict?: boolean; port?: number } = {}): Promise<FakeAnki> {
-  const state: Omit<FakeAnki, 'url' | 'close' | 'addNote'> = { calls: [], models: opts.models ?? ['Basic', 'Cloze'], decks: opts.decks ?? ['Default'], media: [], notes: [], cards: [], duplicates: new Set() };
+  const state: Omit<FakeAnki, 'url' | 'close' | 'addNote' | 'edit'> = { calls: [], models: opts.models ?? ['Basic', 'Cloze'], decks: opts.decks ?? ['Default'], media: [], notes: [], cards: [], duplicates: new Set(), stuck: new Set() };
   let nextId = 1000;
+  // Anki's mod is whole seconds; here every change is a second later than the last.
+  let clock = 1_700_000_000;
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   // Anki makes a deck's parents with it.
   const makeDeck = (name: string) => {
@@ -134,10 +154,22 @@ export async function startFakeAnki(opts: { models?: string[]; decks?: string[];
   };
   const store = (n: Record<string, unknown>, states?: FakeCardState[]): number => {
     const id = nextId++;
-    state.notes.push({ ...n, id });
+    state.notes.push({ ...n, id, mod: ++clock });
     const text = (n.fields as Record<string, string>).Text ?? '';
-    for (const s of states ?? Array.from({ length: clozeCount(text) }, (): FakeCardState => 'new')) state.cards.push({ id: nextId++, nid: id, deck: n.deckName as string, state: s });
+    const ords = clozeOrds(text);
+    (states ?? ords.map((): FakeCardState => 'new')).forEach((s, i) => state.cards.push({ id: nextId++, nid: id, ord: ords[i] ?? i, deck: n.deckName as string, state: s }));
     return id;
+  };
+  // updateNote as AnkiConnect does it: unknown field names skipped, tags replaced, mod moved, a new cloze number a new card.
+  const update = (id: number, change: { fields?: Record<string, string>; tags?: string[] }) => {
+    const n = state.notes.find((o) => o.id === id);
+    if (!n) throw new Error(`Note was not found: ${id}`);
+    const fields = n.fields as Record<string, string>;
+    for (const [name, value] of Object.entries(change.fields ?? {})) if (name in fields) fields[name] = value;
+    if (change.tags) n.tags = [...change.tags];
+    n.mod = ++clock;
+    const deck = state.cards.find((c) => c.nid === id)?.deck ?? (n.deckName as string);
+    for (const ord of clozeOrds(fields.Text ?? '')) if (!state.cards.some((c) => c.nid === id && c.ord === ord)) state.cards.push({ id: nextId++, nid: id, ord, deck, state: 'new' });
   };
   // AnkiConnect's duplicateScope "deck": the same note type and first field, with a card in that deck.
   const refusal = (n: Record<string, unknown>): string | null => {
@@ -193,9 +225,17 @@ export async function startFakeAnki(opts: { models?: string[]; decks?: string[];
                 const n = state.notes.find((o) => o.id === id);
                 if (!n) return {};
                 const fields = Object.fromEntries(Object.entries(n.fields as Record<string, string>).map(([name, value], order) => [name, { value, order }]));
-                return { noteId: id, modelName: n.modelName, tags: n.tags ?? [], fields, cards: state.cards.filter((c) => c.nid === id).map((c) => c.id) };
+                const cards = state.cards.filter((c) => c.nid === id).sort((a, b) => a.ord - b.ord).map((c) => c.id);
+                return { noteId: id, profile: 'User 1', modelName: n.modelName, tags: [...((n.tags as string[]) ?? [])], fields, mod: n.mod, cards };
               }),
             );
+          }
+          case 'updateNote': {
+            const note = params.note as { id: number; fields?: Record<string, string>; tags?: string[] };
+            if (!note.fields && !note.tags) throw new Error('Must provide a "fields" or "tags" property.');
+            if (!state.stuck.has(note.id)) update(note.id, note);
+            else if (!state.notes.some((o) => o.id === note.id)) throw new Error(`Note was not found: ${note.id}`);
+            return reply(null);
           }
           case 'canAddNotes':
             return reply((params.notes as Record<string, unknown>[]).map((n) => refusal(n) === null));
@@ -220,11 +260,12 @@ export async function startFakeAnki(opts: { models?: string[]; decks?: string[];
   return {
     url: `http://127.0.0.1:${port}`,
     ...state,
-    addNote(deck, text, states = ['new'], modelName = 'Custom Cloze') {
+    addNote(deck, text, states = ['new'], modelName = 'Custom Cloze', extra = {}) {
       makeDeck(deck);
       if (!state.models.includes(modelName)) state.models.push(modelName);
-      return store({ deckName: deck, modelName, fields: { Text: text, Extra: '', Source: '' }, tags: [] }, states);
+      return store({ deckName: deck, modelName, fields: { Text: text, Extra: '', Source: '', ...extra.fields }, tags: extra.tags ?? [] }, states);
     },
+    edit: (id, change) => update(id, change),
     close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
   };
 }

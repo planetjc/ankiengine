@@ -30,6 +30,8 @@ export interface HomeOptions {
   onDeleteFolder(name: string): Promise<void>;
   onDelete(deck: DeckSummary): Promise<void>;
   openSettings(): void;
+  /** The getting-started guide, from the line under the list. */
+  openGuide?(): void;
 }
 
 export interface Home {
@@ -511,7 +513,10 @@ export function mountHome(host: HTMLElement, opts: HomeOptions): Home {
 
   const agentLine = $<HTMLElement>('#h-agent');
   agentLine.addEventListener('click', (e) => {
-    if ((e.target as HTMLElement).closest('button')) opts.openSettings();
+    const b = (e.target as HTMLElement).closest('button');
+    if (!b) return;
+    if (b.hasAttribute('data-guide') && opts.openGuide) opts.openGuide();
+    else opts.openSettings();
   });
 
   return {
@@ -531,7 +536,9 @@ export function mountHome(host: HTMLElement, opts: HomeOptions): Home {
     setAgent(name) {
       agentLine.innerHTML = name
         ? `Agent: ${esc(name)}. <button type="button" class="link">Change in Settings</button>`
-        : `No agent set up yet — <button type="button" class="link">choose one in Settings</button>, or wait until the first step asks.`;
+        : opts.openGuide
+          ? `No agent set up yet — <button type="button" class="link" data-guide>the getting started guide</button> sets one up, or <button type="button" class="link">choose one in Settings</button>.`
+          : `No agent set up yet — <button type="button" class="link">choose one in Settings</button>, or wait until the first step asks.`;
     },
     notify: (text, action) => notice.show(text, action),
     focus() {

@@ -33,6 +33,7 @@ import { mountChat, type Chat } from './chat.js';
 import { mountClassPane, type ClassPane } from './class-pane.js';
 import { mountClassSteps, type ClassSteps } from './class-steps.js';
 import { extractMaterials } from './extract.js';
+import { guideAtLaunch, mountGuide, type Guide } from './guide.js';
 import { mountHome, type Home } from './home.js';
 import { deckSuggestions } from './in-anki.js';
 import { mountMaterials, type Materials } from './materials.js';
@@ -80,7 +81,8 @@ export interface AgentApp {
   dispose(): Promise<void>;
 }
 
-const REMEMBER = { deck: 'ape.deck', agent: 'ape.agent', mode: 'ape.mode', view: 'ape.view', name: (dir: string) => `ape.name:${dir}` };
+// guide: absent until the guide is first seen, 'open' while it is under way, 'done' once finished, skipped, or not needed.
+const REMEMBER = { deck: 'ape.deck', agent: 'ape.agent', mode: 'ape.mode', view: 'ape.view', guide: 'ape.guide', name: (dir: string) => `ape.name:${dir}` };
 const remember = {
   get: (key: string): string | null => {
     try {
@@ -133,7 +135,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
       <button type="button" id="rail-settings" class="quiet">Settings</button>
       <div class="status" id="status" role="status"><span class="status-text"></span><button type="button" class="status-x" aria-label="Dismiss" title="Dismiss" hidden>×</button></div>
     </div>`;
-  view.innerHTML = `<section class="home-pane" hidden></section><section class="school-pane" hidden></section><section class="settings-pane" hidden></section><section class="class-pane" hidden></section><section class="materials" hidden></section><section class="class-brief" hidden></section><section class="class-more" hidden></section><section class="gate" hidden></section><section class="agent-host" hidden></section>`;
+  view.innerHTML = `<section class="guide-pane" hidden></section><section class="home-pane" hidden></section><section class="school-pane" hidden></section><section class="settings-pane" hidden></section><section class="class-pane" hidden></section><section class="materials" hidden></section><section class="class-brief" hidden></section><section class="class-more" hidden></section><section class="gate" hidden></section><section class="agent-host" hidden></section>`;
   bar.className = 'nextbar';
   bar.hidden = true;
   // The way out of a deck, where the eye is when it wants out: above the
@@ -155,6 +157,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   // An error stays until something else is said; this is the way to put it away sooner.
   statusX.addEventListener('click', () => say(''));
   const homeEl = $<HTMLElement>(view, '.home-pane');
+  const guideEl = $<HTMLElement>(view, '.guide-pane');
   const schoolEl = $<HTMLElement>(view, '.school-pane');
   // Decks or School: the one chosen is remembered, and anyone who never switches never sees School.
   let libraryView: 'decks' | 'school' = remember.get(REMEMBER.view) === 'school' ? 'school' : 'decks';
@@ -185,7 +188,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   const decksRoot = `${host.dataDir().replace(/[\\/]$/, '')}/decks`;
 
   // ---- screens ---------------------------------------------------------------
-  type Screen = 'home' | 'settings' | 'agent' | 'deck';
+  type Screen = 'home' | 'guide' | 'settings' | 'agent' | 'deck';
   let screen: Screen = 'home';
   let before: Screen = 'home';
   function show(name: Screen): void {
@@ -193,6 +196,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
     screen = name;
     view.hidden = name === 'deck';
     homeEl.hidden = name !== 'home' || libraryView !== 'decks';
+    guideEl.hidden = name !== 'guide';
     schoolEl.hidden = name !== 'home' || libraryView !== 'school';
     for (const b of viewSwitch.querySelectorAll<HTMLButtonElement>('[data-view]')) b.setAttribute('aria-pressed', String(b.dataset.view === libraryView));
     settingsEl.hidden = name !== 'settings';
@@ -207,7 +211,8 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
     // On the deck list no deck is being worked on, so the rail does not name
     // one. The deck stays open behind it -- its agent connected -- and is
     // marked in the list; opening it again is instant.
-    const inside = !!courseDir && name !== 'home';
+    // The guide, like the list, is about the app rather than the deck open behind it.
+    const inside = !!courseDir && name !== 'home' && name !== 'guide';
     for (const el of railDeckBits) el.hidden = !inside || !!openClass;
     railSummary.hidden = !inside;
     railClass.hidden = railClassDecks.hidden = !inside || !openClass;
@@ -294,6 +299,8 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   /** The decks and semesters as last listed, for the class's rail and its semester picker. */
   let lastDecks: DeckSummary[] = [];
   let lastSemesters: Semester[] = [];
+  /** No deck and no class yet, as last listed (null until the library is read): a first launch, for the guide. */
+  let libraryEmpty: boolean | null = null;
   /** Whichever steps the open workspace has: a deck's eight, or a class's one. */
   const steps = (): { busy(): string | null; refresh(): Promise<void>; setConnection(c: ConnectResult | null): void; note(): string | Promise<string>; act: Stages['act'] } => (openClass ? classSteps : stages);
   const busyNow = (): string | null => stages.busy() ?? classSteps.busy();
@@ -365,6 +372,9 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
       if (adopted) ({ decks, folders, classes, semesters } = await sidecar.listDecks(decksRoot));
       lastDecks = decks;
       lastSemesters = semesters ?? [];
+      libraryEmpty = decks.length === 0 && !classes?.length;
+      // Someone with a deck is past the guide: it never opens on its own again.
+      if (!libraryEmpty) remember.set(REMEMBER.guide, 'done');
       home.setDecks(decks, folders ?? []);
       school.set(decks, folders ?? [], classes ?? [], lastSemesters);
       renderClassRail();
@@ -521,6 +531,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   async function newDeck(name: string): Promise<string | null> {
     try {
       const made = await sidecar.createDeck(decksRoot, name);
+      remember.set(REMEMBER.guide, 'done');
       await openWorkspace(made.path, made.name);
       return made.path;
     } catch (err) {
@@ -530,9 +541,26 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   }
 
   // ---- adding and removing materials ----------------------------------------------
+  /**
+   * Whether added files need a deck of their own: none is open, or the guide
+   * is showing -- its last page is "make the first deck", and a deck left
+   * open behind it is not what the person is looking at.
+   */
+  async function deckForFiles(firstName: string): Promise<boolean> {
+    if (courseDir && screen !== 'guide') return true;
+    // A new deck would open in place of one whose run is not finished.
+    const running = busyNow();
+    if (running) {
+      say(`${running} is still running — let it finish, then add the files`, true);
+      return false;
+    }
+    const made = await newDeck(firstName.replace(/\.[^.]+$/, ''));
+    return made !== null && courseDir === made;
+  }
+
   async function addPaths(paths: string[]): Promise<void> {
     if (paths.length === 0) return;
-    if (!courseDir && !(await newDeck(basename(paths[0]!).replace(/\.[^.]+$/, '')))) return;
+    if (!(await deckForFiles(basename(paths[0]!)))) return;
     try {
       const { imported } = await sidecar.importCourse(courseDir!, paths);
       say(imported.length ? `added ${imported.length} file${imported.length === 1 ? '' : 's'}` : 'nothing to add from that');
@@ -543,7 +571,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   }
   async function addFiles(files: File[]): Promise<void> {
     if (files.length === 0) return;
-    if (!courseDir && !(await newDeck(files[0]!.name.replace(/\.[^.]+$/, '')))) return;
+    if (!(await deckForFiles(files[0]!.name))) return;
     let added = 0;
     for (const file of files) {
       try {
@@ -637,6 +665,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
     onRenameFolder: (from, to) => moveFolder(from, to).then(() => undefined),
     onDelete: deleteDeck,
     openSettings: () => show('settings'),
+    openGuide: () => openGuide(),
   });
 
   /** An empty folder, and any class or semester in it, with the way back; said in whichever view asked. */
@@ -860,6 +889,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   });
   const settings: Settings = mountSettings(settingsEl, host, {
     onDone: () => show(before === 'settings' ? 'home' : before),
+    openGuide: () => openGuide(0),
     say,
     updates: opts.updates,
   });
@@ -969,6 +999,37 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   picker.setState({ chosen: remember.get(REMEMBER.agent) });
   void picker.ready.then(showAgentLine);
 
+  // ---- getting started -----------------------------------------------------------
+  // Opens on its own at a first launch (firstLaunch, below); after that, from
+  // Settings or the deck list's line about the agent.
+  const guide: Guide = mountGuide(guideEl, {
+    picker,
+    addFiles: askForFiles,
+    openSettings: () => show('settings'),
+    close() {
+      remember.set(REMEMBER.guide, 'done');
+      show('home');
+    },
+  });
+  function openGuide(page?: number): void {
+    if (remember.get(REMEMBER.guide) === null) remember.set(REMEMBER.guide, 'open');
+    show('guide');
+    guide.open(page); // after it is shown, so its title can take the focus
+  }
+  /**
+   * The guide opens on its own for someone new: nothing in the library and
+   * no agent chosen, or a guide started and not finished. Anyone who chose
+   * an agent before there was a guide knew the way without it.
+   */
+  async function firstLaunch(): Promise<void> {
+    if (remember.get(REMEMBER.guide) === 'done') return;
+    await refreshHome();
+    const act = guideAtLaunch(remember.get(REMEMBER.guide), !!remember.get(REMEMBER.agent), libraryEmpty);
+    if (act === 'done') remember.set(REMEMBER.guide, 'done');
+    // Unless the person has gone somewhere while the list was read.
+    else if (act === 'open' && screen === 'home') openGuide();
+  }
+
   // ---- the steps ---------------------------------------------------------------
   // The runner gets a client whose newSession carries the chat pane's
   // selections over: the method's fresh auditor/adjudicator sessions must use
@@ -1053,6 +1114,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
     // The engine's words for it (NOT_OPEN in src/sidecar/anki.ts).
     const saysClosed = (): boolean => status.classList.contains('error') && /^Anki is not open\b/.test(statusText.textContent ?? '');
     const render = (): void => {
+      guide.setAnki(open);
       if (open) setConn(el, 'on', 'Anki · open');
       else if (open === null) setConn(el, 'off', 'Anki · checking…');
       else if (saysClosed()) setConn(el, 'bad', 'Anki · not open', 'open Anki, with AnkiConnect');
@@ -1092,7 +1154,8 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
     if (first && !(await openWorkspace(first, basename(first), first === last && !given))) {
       remember.set(REMEMBER.deck, null);
       show('home');
-    }
+      await firstLaunch();
+    } else if (!first) await firstLaunch();
     showAgentLine();
   })();
 

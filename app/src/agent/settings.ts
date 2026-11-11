@@ -13,6 +13,8 @@ export interface SettingsOptions {
   say(text: string, isError?: boolean): void;
   /** Where the shell updates itself (the desktop app): the version, and a button to look now. */
   updates?: UpdateControl;
+  /** The getting-started guide, from its own section. */
+  openGuide?(): void;
 }
 
 export interface Settings {
@@ -39,6 +41,11 @@ export function mountSettings(host: HTMLElement, engine: EngineHost, opts: Setti
       <div id="set-agent"></div>
       <div id="set-signin"></div>
     </section>
+    ${opts.openGuide ? `<section class="set-section">
+      <h3>Getting started</h3>
+      <p class="hint">A walk through setting up: the agent, Anki, the first deck, and what each step does.</p>
+      <button type="button" class="quiet" id="set-guide">Open the guide</button>
+    </section>` : ''}
     <section class="set-section" id="set-studying" hidden>
       <h3>Studying</h3>
       <p class="hint">How many new cards you add a day — set it to match New cards/day in Anki's deck options. A deck in a class with an exam date is sized to what this many a day reviews before that exam.</p>
@@ -71,6 +78,7 @@ export function mountSettings(host: HTMLElement, engine: EngineHost, opts: Setti
     </section>`;
   const $ = <T extends HTMLElement>(sel: string): T => host.querySelector<T>(sel)!;
   $<HTMLButtonElement>('#set-done').addEventListener('click', () => opts.onDone());
+  host.querySelector<HTMLButtonElement>('#set-guide')?.addEventListener('click', () => opts.openGuide?.());
 
   // Updates: the app looks on its own (updater.ts), so this says when it last
   // did and what came back -- a failed look shows here rather than nowhere --

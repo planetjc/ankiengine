@@ -62,6 +62,21 @@ export interface Picker {
   nameOf(id: string): string | null;
   /** The registry's newer version of an installed agent, or null when it is current. */
   updateFor(id: string): string | null;
+  /** An agent as the registry last listed it, with this computer's install; null before the list is read or for an unknown id. */
+  find(id: string): Provider | null;
+  /** The chosen and the connected agent. */
+  current(): Pick<PickerState, 'chosen' | 'connected'>;
+  /** The lines of an install or connect under way for this agent; null when none is. */
+  progressOf(id: string): string[] | null;
+  /** Called after every redraw: a list read, an install's progress, a choice, a connection. */
+  onChange(listener: () => void): void;
+  /**
+   * What Use does, from outside Settings (the getting-started guide):
+   * installs the agent first when it is not here yet, remembers it, and
+   * connects it when a deck is open. `key` is an API agent's key, kept
+   * as one typed in Settings is. False when it could not be installed.
+   */
+  choose(id: string, key?: string): Promise<boolean>;
 }
 
 function esc(s: string): string {
@@ -75,6 +90,7 @@ export function mountPicker(host: HTMLElement, sidecar: SidecarClient, bus: Bus,
   /** Agents whose key this session has read or saved, so the empty box can say one is there. */
   const saved = new Set<string>();
   const state: PickerState = { chosen: null, connected: null, hasFolder: false };
+  const listeners: (() => void)[] = [];
 
   host.innerHTML = `
     <div class="picker">
@@ -154,6 +170,7 @@ export function mountPicker(host: HTMLElement, sidecar: SidecarClient, bus: Bus,
       if (kept) input.value = kept;
       if (id === focused) input.focus();
     }
+    for (const listener of listeners) listener();
   }
 
   let loaded: Promise<void>;
@@ -209,12 +226,22 @@ export function mountPicker(host: HTMLElement, sidecar: SidecarClient, bus: Bus,
       }${result.session ? '<button type="button" data-skip="1" class="quiet">Continue anyway</button>' : ''}</div>`;
   }
 
-  /** `quiet`: a launch-time reconnect, where no saved key is no news, not an error to show. */
-  async function connect(id: string, quiet = false): Promise<boolean> {
+  /**
+   * `quiet`: a launch-time reconnect, where no saved key is no news, not an
+   * error to show. `given`: an API key from outside this pane (the guide),
+   * taken in place of the box's.
+   */
+  async function connect(id: string, quiet = false, given?: string): Promise<boolean> {
     const cwd = courseDir();
     const p = providers.find((x) => x.id === id);
+    const typedKey = p?.kind === 'api' ? (given ?? host.querySelector<HTMLInputElement>(`input[data-key="${CSS.escape(id)}"]`)?.value ?? '').trim() : '';
     if (!cwd) {
-      cb.say(`${p?.name ?? id} will connect when a course folder is chosen`);
+      // Kept now, so the deck that opens later finds it -- after a restart too.
+      if (typedKey) {
+        await keys.set(id, typedKey).catch(() => undefined);
+        saved.add(id);
+      }
+      cb.say(`${p?.name ?? id} will connect when a deck is opened`);
       return false;
     }
     const params: { provider: string; dataDir: string; cwd: string; apiKey?: string } = { provider: id, dataDir, cwd };
@@ -222,7 +249,6 @@ export function mountPicker(host: HTMLElement, sidecar: SidecarClient, bus: Bus,
       // One read of the store, and only when the box is empty; a typed key
       // is saved, a stored one is not written back (each keychain touch from
       // a build it does not know can ask for the password again).
-      const typedKey = host.querySelector<HTMLInputElement>(`input[data-key="${CSS.escape(id)}"]`)?.value.trim() ?? '';
       const key = typedKey || (await keys.get(id).catch(() => null)) || '';
       if (!key) {
         if (!quiet) cb.say('enter an API key first', true);
@@ -344,6 +370,25 @@ export function mountPicker(host: HTMLElement, sidecar: SidecarClient, bus: Bus,
     },
     updateFor(id) {
       return update(providers.find((p) => p.id === id));
+    },
+    find(id) {
+      return providers.find((p) => p.id === id) ?? null;
+    },
+    current: () => ({ chosen: state.chosen, connected: state.connected }),
+    progressOf: (id) => progress.get(id) ?? null,
+    onChange(listener) {
+      listeners.push(listener);
+    },
+    async choose(id, key) {
+      await loaded;
+      const p = providers.find((x) => x.id === id);
+      if (!p) return false;
+      if (p.kind !== 'api' && !p.installed && !(p.installable && (await installNow(id)))) return false;
+      state.chosen = id;
+      cb.onChosen(id);
+      render();
+      await connect(id, false, key);
+      return true;
     },
   };
 }

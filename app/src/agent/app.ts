@@ -33,7 +33,7 @@ import { mountChat, type Chat } from './chat.js';
 import { mountClassPane, type ClassPane } from './class-pane.js';
 import { mountClassSteps, type ClassSteps } from './class-steps.js';
 import { extractMaterials } from './extract.js';
-import { guideAtLaunch, mountGuide, type Guide } from './guide.js';
+import { GUIDE_PAGE_KEY, guideAtLaunch, mountGuide, type Guide } from './guide.js';
 import { mountHome, type Home } from './home.js';
 import { deckSuggestions } from './in-anki.js';
 import { mountMaterials, type Materials } from './materials.js';
@@ -82,7 +82,8 @@ export interface AgentApp {
 }
 
 // guide: absent until the guide is first seen, 'open' while it is under way, 'done' once finished, skipped, or not needed.
-const REMEMBER = { deck: 'ape.deck', agent: 'ape.agent', mode: 'ape.mode', view: 'ape.view', guide: 'ape.guide', name: (dir: string) => `ape.name:${dir}` };
+// guideNews: 'seen' once the line announcing the guide was answered (Open or its ×).
+const REMEMBER = { deck: 'ape.deck', agent: 'ape.agent', mode: 'ape.mode', view: 'ape.view', guide: 'ape.guide', guideNews: 'ape.guide.news', name: (dir: string) => `ape.name:${dir}` };
 const remember = {
   get: (key: string): string | null => {
     try {
@@ -158,6 +159,27 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   statusX.addEventListener('click', () => say(''));
   const homeEl = $<HTMLElement>(view, '.home-pane');
   const guideEl = $<HTMLElement>(view, '.guide-pane');
+  // The guide came after many were set up, and opens on its own only for
+  // someone new. Everyone else is told once, over the library (Decks or
+  // School), until they open it or put the line away. It stays put rather
+  // than fading like an Undo: it may wait behind a deck for days.
+  const newsEl = document.createElement('div');
+  newsEl.className = 'dnotice guide-news';
+  newsEl.setAttribute('role', 'status');
+  newsEl.hidden = true;
+  newsEl.innerHTML = `<span><strong>New:</strong> a getting started guide — choosing an agent, connecting Anki, and what each step does.</span><button type="button" data-news-open>Open the guide</button><button type="button" class="dclose" data-news-close aria-label="Dismiss" title="Dismiss">×</button>`;
+  view.prepend(newsEl);
+  let newsPending = false;
+  function newsSeen(): void {
+    newsPending = false;
+    newsEl.hidden = true;
+    remember.set(REMEMBER.guideNews, 'seen');
+  }
+  newsEl.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('button');
+    if (b?.hasAttribute('data-news-open')) openGuide(0);
+    else if (b?.hasAttribute('data-news-close')) newsSeen();
+  });
   const schoolEl = $<HTMLElement>(view, '.school-pane');
   // Decks or School: the one chosen is remembered, and anyone who never switches never sees School.
   let libraryView: 'decks' | 'school' = remember.get(REMEMBER.view) === 'school' ? 'school' : 'decks';
@@ -197,6 +219,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
     view.hidden = name === 'deck';
     homeEl.hidden = name !== 'home' || libraryView !== 'decks';
     guideEl.hidden = name !== 'guide';
+    newsEl.hidden = !newsPending || name !== 'home';
     schoolEl.hidden = name !== 'home' || libraryView !== 'school';
     for (const b of viewSwitch.querySelectorAll<HTMLButtonElement>('[data-view]')) b.setAttribute('aria-pressed', String(b.dataset.view === libraryView));
     settingsEl.hidden = name !== 'settings';
@@ -1013,6 +1036,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
   });
   function openGuide(page?: number): void {
     if (remember.get(REMEMBER.guide) === null) remember.set(REMEMBER.guide, 'open');
+    newsSeen();
     show('guide');
     guide.open(page); // after it is shown, so its title can take the focus
   }
@@ -1028,6 +1052,12 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
     if (act === 'done') remember.set(REMEMBER.guide, 'done');
     // Unless the person has gone somewhere while the list was read.
     else if (act === 'open' && screen === 'home') openGuide();
+  }
+  /** Set up before there was a guide, and never opened it (it keeps its page once shown): the line over the library. */
+  function offerGuide(): void {
+    if (screen === 'guide' || remember.get(GUIDE_PAGE_KEY) !== null || remember.get(REMEMBER.guideNews) !== null) return;
+    newsPending = true;
+    newsEl.hidden = screen !== 'home';
   }
 
   // ---- the steps ---------------------------------------------------------------
@@ -1156,6 +1186,7 @@ export function mountAgentApp(host: EngineHost, opts: AgentAppOptions): AgentApp
       show('home');
       await firstLaunch();
     } else if (!first) await firstLaunch();
+    offerGuide();
     showAgentLine();
   })();
 

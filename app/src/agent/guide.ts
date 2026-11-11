@@ -49,7 +49,9 @@ const PAGES = ['Welcome', 'Agent', 'Anki', 'First deck'] as const;
 /** AnkiConnect's code on AnkiWeb (src/sidecar/anki.ts says the same). */
 const ANKICONNECT = '2055492159';
 
-const STORE = { page: 'ape.guide.page' };
+/** The page the guide was left at; written whenever it is shown, so it also says the guide has been opened. */
+export const GUIDE_PAGE_KEY = 'ape.guide.page';
+const STORE = { page: GUIDE_PAGE_KEY };
 
 /**
  * What a launch does about the guide. `seen` is what this window remembers:

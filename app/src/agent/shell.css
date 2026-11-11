@@ -978,3 +978,16 @@ body.dropping .gdrop { border-color: var(--banana-edge); background: var(--raise
 @media (prefers-reduced-motion: reduce) {
   .gspin, .gdot { animation: none; }
 }
+
+/* The guide's arrival, said once over the library to anyone set up before it:
+   the notice line's bones, with the mark and the yellow, because it is news
+   to act on rather than a way back. */
+/* The page's own size, so its 78ch measures what the list's does (14px in the
+   app, 16px on the tool page); the text keeps the notice's 13px. */
+.guide-news { font-size: inherit; max-width: calc(78ch - 8px); margin: 2px 4px 4px; border-color: var(--banana-edge); flex: none; }
+.guide-news > span { font-size: 13px; }
+.guide-news::before {
+  content: ''; flex: none; width: 16px; height: 16px; background: var(--banana-edge);
+  -webkit-mask: var(--mark-mask) no-repeat center / contain; mask: var(--mark-mask) no-repeat center / contain;
+}
+.guide-news > button[data-news-open] { padding: 6px 14px; font-size: 12.5px; }

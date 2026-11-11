@@ -1,6 +1,6 @@
 [package]
 name = "ape-app"
-version = "0.3.8"
+version = "0.3.9"
 description = "Tauri shell over the AnkiEngine engine"
 edition = "2021"
 

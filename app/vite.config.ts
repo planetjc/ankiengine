@@ -10,4 +10,7 @@ export default defineConfig({
     watch: { ignored: ['**/src-tauri/**'] },
   },
   build: { target: 'es2023' },
+  // pdf.js starts its worker as a module (src/engine/pdf-worker.ts); the
+  // site's build, which bundles the same file, says the same.
+  worker: { format: 'es' },
 });

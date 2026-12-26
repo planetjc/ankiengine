@@ -75,17 +75,36 @@ async function textPieces(page: PdfPage): Promise<TextPiece[]> {
   }
 }
 
+// pdf.js's legacy build is written in syntax WebKit 16.4 (macOS 13.3) was the
+// first to read -- a class static block -- and missing syntax cannot be added
+// the way a missing built-in can: on anything older the file does not load at
+// all. Array.fromAsync arrived in that same release (and long ago in the
+// Windows and Linux webviews), so its absence is the sign; asking for it costs
+// nothing where pdf.js runs.
+export function canReadPdfs(scope: { Array: unknown } = globalThis): boolean {
+  return typeof (scope.Array as { fromAsync?: unknown }).fromAsync === 'function';
+}
+
+/** What the person is told instead of a syntax error, by where they are. */
+export function tooOldForPdfs(userAgent: string): string {
+  const instead = 'add the slides as images or text files instead of a PDF';
+  if (/Macintosh|Mac OS X/.test(userAgent)) return `Reading a PDF needs macOS 13.3 or later, and this Mac has an older macOS. Update macOS, or ${instead}.`;
+  return `Reading a PDF needs a newer browser engine than this computer has. Update the system or the browser, or ${instead}.`;
+}
+
 /** Renders every page and collects its text. Runs on the main thread (pdf.js parses in its own worker; the canvas is here). */
 export async function extractPdf(name: string, data: Uint8Array, sink: ExtractSink): Promise<{ pages: number }> {
+  if (!canReadPdfs()) throw new Error(tooOldForPdfs(navigator.userAgent));
   // pdf.js's legacy build, page and worker both. The default one calls
   // built-ins only WebKit 26.2 has (Map.prototype.getOrInsertComputed,
   // Math.sumPrecise), and the macOS webview's engine is the system's: on
   // Sequoia 15.4 extract died with "this.#t.getOrInsertComputed is not a
-  // function". The legacy files carry those built-ins themselves. They do not
-  // carry Promise.withResolvers or ArrayBuffer.prototype.transfer (Safari
-  // 17.4), so below macOS 14.4 this still fails.
+  // function". The legacy files carry those built-ins themselves. The two
+  // they leave out (WebKit 17.4, macOS 14.4) are pdf-shims.ts, here for the
+  // page and in pdf-worker.ts for the worker, each before pdf.js loads.
+  await import('./pdf-shims.ts');
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const { default: workerUrl } = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
+  const { default: workerUrl } = await import('./pdf-worker.ts?worker&url');
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   const task = pdfjs.getDocument({ data });
   const doc = await deadline(`opening ${name}`, task.promise, LOAD_DEADLINE_MS);

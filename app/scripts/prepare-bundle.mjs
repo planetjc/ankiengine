@@ -52,7 +52,13 @@ async function fetchNode() {
   writeFileSync(archivePath, bytes);
   console.log(`verified sha256 ${actual.slice(0, 12)}…`);
   rmSync(join(work, distName), { recursive: true, force: true });
-  if (ext === 'zip') execFileSync('unzip', ['-q', '-o', archivePath, '-d', work]);
+  // On a Windows host, Windows' own tar: it is bsdtar and reads .zip (the
+  // engine unpacks agents with it, src/agents). Not `unzip`: GitHub's Windows
+  // image dropped it from PATH between 20261103 and 20261213, and v0.3.11's
+  // Windows build died here with "spawnSync unzip ENOENT". By full path, so a
+  // GNU tar earlier on PATH (Git's, which cannot read .zip) is never the one.
+  if (ext === 'zip' && process.platform === 'win32') execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', archivePath, '-C', work]);
+  else if (ext === 'zip') execFileSync('unzip', ['-q', '-o', archivePath, '-d', work]);
   else execFileSync('tar', ['-xzf', archivePath, '-C', work]);
   const extracted = join(work, distName);
   mkdirSync(dirname(binDest), { recursive: true });

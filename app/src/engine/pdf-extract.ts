@@ -59,7 +59,7 @@ function deadline<T>(what: string, p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
-type PdfPage = Awaited<ReturnType<Awaited<ReturnType<typeof import('pdfjs-dist').getDocument>['promise']>['getPage']>>;
+type PdfPage = Awaited<ReturnType<Awaited<ReturnType<typeof import('pdfjs-dist/legacy/build/pdf.mjs').getDocument>['promise']>['getPage']>>;
 
 // Not page.getTextContent(): pdf.js 6 drains its text stream with `for await`,
 // and the macOS webview (WebKit) has no async iterator on ReadableStream --
@@ -77,8 +77,15 @@ async function textPieces(page: PdfPage): Promise<TextPiece[]> {
 
 /** Renders every page and collects its text. Runs on the main thread (pdf.js parses in its own worker; the canvas is here). */
 export async function extractPdf(name: string, data: Uint8Array, sink: ExtractSink): Promise<{ pages: number }> {
-  const pdfjs = await import('pdfjs-dist');
-  const { default: workerUrl } = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+  // pdf.js's legacy build, page and worker both. The default one calls
+  // built-ins only WebKit 26.2 has (Map.prototype.getOrInsertComputed,
+  // Math.sumPrecise), and the macOS webview's engine is the system's: on
+  // Sequoia 15.4 extract died with "this.#t.getOrInsertComputed is not a
+  // function". The legacy files carry those built-ins themselves. They do not
+  // carry Promise.withResolvers or ArrayBuffer.prototype.transfer (Safari
+  // 17.4), so below macOS 14.4 this still fails.
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { default: workerUrl } = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   const task = pdfjs.getDocument({ data });
   const doc = await deadline(`opening ${name}`, task.promise, LOAD_DEADLINE_MS);

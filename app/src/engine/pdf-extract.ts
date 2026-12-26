@@ -59,6 +59,73 @@ function deadline<T>(what: string, p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
+// pdf.js draws a page in steps and, before each, asks the display for a frame
+// (window.requestAnimationFrame) -- though the canvas here is never on screen.
+// A webview whose window is out of sight is given no frames. Measured in a
+// WKWebView, 2026-12-26: 12 pages in 0.6 s with the window in view; 0 pages in
+// 20 s with it covered by another window, hidden with its app, or off screen,
+// and the rest about a second after it came back. Past the page deadline that
+// reads as "the PDF reader stopped answering". So while a page is drawn, a
+// frame is a message to ourselves, which arrives whether or not anything is
+// on screen; with that, the same three states finished in 0.5 s.
+export interface FrameScope {
+  requestAnimationFrame(callback: FrameRequestCallback): number;
+  cancelAnimationFrame(handle: number): void;
+}
+
+const frameHolds = new WeakMap<FrameScope, { count: number; giveBack: () => void }>();
+
+/**
+ * From now until the returned function is called, `scope`'s animation frames
+ * come when asked for, not from the display. Holds nest and overlap: the
+ * display gets its frames back when the last one lets go, along with any
+ * callback still waiting.
+ */
+export function framesOnDemand(scope: FrameScope = window): () => void {
+  const hold = frameHolds.get(scope) ?? { count: 0, giveBack: takeFrames(scope) };
+  frameHolds.set(scope, hold);
+  hold.count += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    hold.count -= 1;
+    if (hold.count > 0) return;
+    frameHolds.delete(scope);
+    hold.giveBack();
+  };
+}
+
+function takeFrames(scope: FrameScope): () => void {
+  const request = scope.requestAnimationFrame;
+  const cancel = scope.cancelAnimationFrame;
+  const channel = new MessageChannel();
+  const waiting = new Map<number, FrameRequestCallback>();
+  // Ours count down from -1; the display's handles are positive, so a cancel knows whose it has.
+  let last = 0;
+  channel.port1.onmessage = (e: MessageEvent<number>) => {
+    const callback = waiting.get(e.data);
+    waiting.delete(e.data);
+    callback?.(performance.now());
+  };
+  scope.requestAnimationFrame = (callback) => {
+    last -= 1;
+    waiting.set(last, callback);
+    channel.port2.postMessage(last);
+    return last;
+  };
+  scope.cancelAnimationFrame = (handle) => {
+    if (!waiting.delete(handle)) cancel.call(scope, handle);
+  };
+  return () => {
+    scope.requestAnimationFrame = request;
+    scope.cancelAnimationFrame = cancel;
+    for (const callback of waiting.values()) request.call(scope, callback);
+    waiting.clear();
+    channel.port1.close();
+  };
+}
+
 type PdfPage = Awaited<ReturnType<Awaited<ReturnType<typeof import('pdfjs-dist/legacy/build/pdf.mjs').getDocument>['promise']>['getPage']>>;
 
 // Not page.getTextContent(): pdf.js 6 drains its text stream with `for await`,
@@ -121,7 +188,12 @@ export async function extractPdf(name: string, data: Uint8Array, sink: ExtractSi
         const viewport = page.getViewport({ scale: Math.min(MAX_SCALE, MAX_WIDTH / base.width) });
         canvas.width = Math.ceil(viewport.width);
         canvas.height = Math.ceil(viewport.height);
-        await deadline(`page ${n} image`, page.render({ canvas, viewport }).promise, PAGE_DEADLINE_MS);
+        const giveFramesBack = framesOnDemand();
+        try {
+          await deadline(`page ${n} image`, page.render({ canvas, viewport }).promise, PAGE_DEADLINE_MS);
+        } finally {
+          giveFramesBack();
+        }
         const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(`page ${n}: the canvas gave no image`))), 'image/jpeg', JPEG_QUALITY));
         await sink.image(n, pages, new Uint8Array(await blob.arrayBuffer()));
       } finally {
